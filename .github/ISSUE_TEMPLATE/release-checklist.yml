@@ -1,0 +1,31 @@
+name: Release checklist
+description: Maintainer checklist for cutting a DeadLoad release (mirrors docs/RELEASING.md).
+title: "Release X.Y.Z"
+labels: ["area:release"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: Checklist
+      options:
+        - label: "1. Milestone issues closed or moved; no Proposed decision older than the previous release."
+        - label: "2. CI green on the release commit."
+        - label: "3. Bump ModuleVersion (tests force the rest); regenerate ADMX and site catalog."
+        - label: "4. CHANGELOG: Unreleased -> [X.Y.Z] - date; SECURITY and SUPPORT supported-version lines."
+        - label: "5. Commit 'Release X.Y.Z'; git tag -a vX.Y.Z; push the tag."
+        - label: "6. Approve the release environment; check the draft: assets, SHA256SUMS, signatures Valid and timestamped, signer .cer."
+        - label: "7. Sandbox acceptance (Chocolatey and, from 0.3.0, MSI) on the draft assets; attach summary.txt."
+        - label: "8. If the ADMX changed: load in gpedit and GPMC."
+        - label: "9. Publish; the site republishes from the release; push nupkg to feeds; winget PR."
+        - label: "10. Smoke install from the public link on a clean VM; README status line; ROADMAP Now moved."
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes

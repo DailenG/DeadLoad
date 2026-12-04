@@ -1,0 +1,57 @@
+name: Feature request
+description: Suggest something DeadLoad should do, or do differently.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. No GitHub account? Email whoever deployed DeadLoad for you (your IT contact or provider) and they can file it.
+        Found a security issue? Do not open an issue: report it privately as described in SECURITY.md.
+  - type: dropdown
+    id: audience
+    attributes:
+      label: Who are you?
+      options:
+        - I use DeadLoad on my own PC
+        - I manage DeadLoad for a small office
+        - I deploy DeadLoad for an MSP or IT department
+        - Contributor
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Cleanup rules and categories
+        - Window or tray icon
+        - Settings and Group Policy
+        - Install, upgrade or uninstall
+        - Diagnostic
+        - Website or documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation, not the solution. What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives you have tried
+  - type: input
+    id: version
+    attributes:
+      label: DeadLoad version (if installed)

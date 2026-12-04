@@ -1,0 +1,43 @@
+name: Question
+description: Ask how to use, configure or deploy DeadLoad.
+title: "[Question]: "
+labels: ["question", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Questions are answered here, in public, so others can find them. Please check the README and the website first.
+        No GitHub account? Email whoever deployed DeadLoad for you (your IT contact or provider); they can ask here on your behalf.
+        Found a security issue? Do not open an issue: report it privately as described in SECURITY.md.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How is DeadLoad installed?
+      options:
+        - Not installed yet
+        - Installer on my own PC
+        - Chocolatey
+        - Intune, RMM or Group Policy
+        - From source
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DeadLoad version (if installed)
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: e.g. Windows 11 24H2
+  - type: textarea
+    id: context
+    attributes:
+      label: What have you tried or read so far?
