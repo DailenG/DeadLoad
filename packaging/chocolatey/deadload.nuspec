@@ -4,7 +4,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>deadload</id>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <title>DeadLoad</title>
     <authors>Dailen Gunter</authors>
     <owners>Dailen Gunter</owners>

@@ -34,13 +34,12 @@ scheduled tasks, applies log-management style retention (age, count, size, share
 free-space floor and target), treats Revit journals as records, is configured by Group Policy,
 and gives each user a tray app for self-service.
 
-**Status: pre-release, no published version yet.** The engine, Group Policy templates,
-scheduler, tray app and Chocolatey package are built and tested (Pester on Windows PowerShell 5.1
-and PowerShell 7; install, upgrade and uninstall in Windows Sandbox); defaults come from
-measurements on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). The first
-release, **0.2.0**, is for administrators (signed Chocolatey package, settings by command); the
-first build for people installing on their own PC is **0.3.0** (signed installer, settings in the
-window). Plan and progress: [ROADMAP.md](ROADMAP.md).
+**Status: 0.2.0, a preview for administrators.** The engine, Group Policy templates, scheduler,
+tray app and signed Chocolatey package are built and tested (Pester on Windows PowerShell 5.1 and
+PowerShell 7; install, upgrade and uninstall in Windows Sandbox); defaults come from measurements
+on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). Settings change by Group
+Policy or by command. The first build for people installing on their own PC is **0.3.0** (signed
+installer, settings in the window). Plan and progress: [ROADMAP.md](ROADMAP.md).
 
 ## Features
 
@@ -89,15 +88,20 @@ use Civil 3D or AutoCAD, the
 
 ## Install
 
-**No published release yet** ([ROADMAP.md](ROADMAP.md)). Until 0.2.0 is on
-[GitHub Releases](https://github.com/DailenG/DeadLoad/releases), build the Chocolatey package from
-source and install it from your own feed or folder, on a test machine first:
+Download the signed Chocolatey package `deadload.<version>.nupkg` from the latest release on the
+[Releases page](https://github.com/DailenG/DeadLoad/releases), put it in a folder (or your own
+feed) and install it, on a test machine first:
+
+```powershell
+choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
+```
+
+To build the package from source instead:
 
 ```powershell
 git clone https://github.com/DailenG/DeadLoad.git
 cd DeadLoad
 pwsh -NoProfile -File build\Build.ps1
-choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
 ```
 
 The build needs PowerShell 7, the .NET SDK pinned in `global.json` (for the tray) and Chocolatey

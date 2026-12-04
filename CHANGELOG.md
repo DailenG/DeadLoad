@@ -3,10 +3,13 @@
 All notable changes to DeadLoad are recorded here. The format follows
 [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/); what counts as a breaking change is defined in
-[docs/RELEASING.md](docs/RELEASING.md). Nothing has been released yet: everything below ships in
-0.2.0, the first release.
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-04
+
+The first release. DeadLoad 0.1.0 was never published.
 
 ### Added
 
@@ -111,4 +114,5 @@ All notable changes to DeadLoad are recorded here. The format follows
 - Release signing uses only the maintainer's code-signing kit and requires a timestamp on every
   signature.
 
-[Unreleased]: https://github.com/DailenG/DeadLoad/commits/main
+[Unreleased]: https://github.com/DailenG/DeadLoad/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/DailenG/DeadLoad/releases/tag/v0.2.0

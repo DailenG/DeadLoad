@@ -17,7 +17,7 @@
         ModuleVersion in src\engine\DeadLoad\DeadLoad.psd1, the only hand-edited version. Every
         policy has a supportedOn reference naming the DeadLoad Major.Minor that first reads it:
         an entry's optional Since key in Settings.psd1 (or a category definition's Since in
-        Defaults.psd1, whichever is later), else the baseline 0.1. A Since newer than the
+        Defaults.psd1, whichever is later), else the baseline 0.2 (the first release). A Since newer than the
         module version stops the generator.
 
         Output is UTF-8 without a byte order mark, CRLF, 7-bit ASCII and in catalog order, so
@@ -47,8 +47,8 @@ $dataRoot = Join-Path $repoRoot 'src\engine\DeadLoad\Data'
 
 $policyRoot = 'Software\Policies\DeadLoad'
 $localRoot = 'HKLM\Software\DeadLoad'
-# Policies that predate per-version supportedOn: everything the 0.1 catalog carried.
-$baselineSince = '0.1'
+# Policies that predate per-version supportedOn: everything the first release (0.2) carried.
+$baselineSince = '0.2'
 $newLine = "`r`n"
 
 function Import-DLAdmxDataFile

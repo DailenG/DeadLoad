@@ -1,6 +1,6 @@
 @{
     RootModule           = 'DeadLoad.psm1'
-    ModuleVersion        = '0.1.0'
+    ModuleVersion        = '0.2.0'
     GUID                 = '6a1f0d63-5b77-4f2c-9a0e-3d7c2a41b9e5'
     Author               = 'Dailen Gunter'
     CompanyName          = 'DeadLoad'

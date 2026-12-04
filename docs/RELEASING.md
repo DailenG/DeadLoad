@@ -61,7 +61,9 @@ The same list is the Release issue form; open one per release.
    carries `Since = '<Major.Minor>'` in `Data/Settings.psd1` or `Data/Defaults.psd1`, which becomes
    its `supportedOn` in the templates.
 4. CHANGELOG: rename Unreleased to `[X.Y.Z] - date` and add a new empty Unreleased; update the
-   supported-version lines in SECURITY.md (and SUPPORT.md once it exists).
+   supported-version lines in SECURITY.md (and SUPPORT.md once it exists) and the README and
+   website status and install text: the website republishes from the release, so the release
+   commit must already describe the release.
 5. Commit "Release X.Y.Z"; `git tag -a vX.Y.Z -m "DeadLoad X.Y.Z"`; push the commit and the tag.
 6. The `release` workflow waits for approval in the `release` environment. Approve it, then check the
    draft release: every asset present, `SHA256SUMS.txt` matches, every signature Valid and
@@ -72,8 +74,7 @@ The same list is the Release issue form; open one per release.
 8. If the policy templates changed: load them in the Group Policy editor (gpedit or GPMC).
 9. Publish the release. The website republishes from it. Push the Chocolatey package to any private
    feeds; from 0.3.0, open the winget pull request.
-10. Smoke-install from the public download link on a clean VM; update the README status line and move
-    ROADMAP "Now".
+10. Smoke-install from the public download link on a clean VM; move ROADMAP "Now".
 
 ## 4. Signing
 
