@@ -64,7 +64,7 @@ foreach ($package in @(Find-DLLegacyChocolateyPackage))
     Write-Host ('Legacy Chocolatey package {0} {1} (matched by {2}): {3}' -f $package.Id, $package.Version, $package.MatchedBy, $result)
 }
 
-# 2. Program files: engine, tray, policy swapped in folder by folder.
+# 2. Program files: engine, tray, policy and tools (the diagnostic probe) swapped in folder by folder.
 foreach ($row in @(Install-DLPayload -Source $payload -Destination $installDir -Confirm:$false))
 {
     Write-Host ('{0}: {1}' -f $row.Folder, $row.Mode)

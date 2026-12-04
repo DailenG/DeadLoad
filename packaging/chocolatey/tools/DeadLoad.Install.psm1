@@ -257,7 +257,7 @@ function Install-DLPayload
 {
     <#
         .SYNOPSIS
-            Installs the package payload folders (engine, tray, policy) into the install folder.
+            Installs the package payload folders (engine, tray, policy, tools) into the install folder.
 
         .DESCRIPTION
             Each folder is copied to a <name>.new-<id> sibling first and then swapped in by
@@ -275,7 +275,7 @@ function Install-DLPayload
     (
         [Parameter(Mandatory)] [string]$Source,
         [Parameter(Mandatory)] [string]$Destination,
-        [string[]]$Folder = @('engine', 'tray', 'policy')
+        [string[]]$Folder = @('engine', 'tray', 'policy', 'tools')
     )
 
     if (-not [System.IO.Directory]::Exists($Source)) { throw ('Payload not found: {0}' -f $Source) }

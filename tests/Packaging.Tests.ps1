@@ -13,10 +13,10 @@ BeforeAll {
 
     function script:New-DLTestPayload
     {
-        # A payload folder shaped like tools\payload: engine, tray, policy.
+        # A payload folder shaped like tools\payload: engine, tray, policy, tools.
         param ([Parameter(Mandatory)] [string]$Root, [string]$Marker = 'v1')
 
-        foreach ($relative in 'engine\DeadLoad\DeadLoad.psd1', 'engine\DeadLoad\Private\A.ps1', 'engine\Start-DeadLoad.ps1', 'tray\DeadLoadTray.exe', 'policy\DeadLoad.admx', 'policy\en-US\DeadLoad.adml')
+        foreach ($relative in 'engine\DeadLoad\DeadLoad.psd1', 'engine\DeadLoad\Private\A.ps1', 'engine\Start-DeadLoad.ps1', 'tray\DeadLoadTray.exe', 'policy\DeadLoad.admx', 'policy\en-US\DeadLoad.adml', 'tools\Measure-AutodeskFootprint.ps1')
         {
             $path = Join-Path $Root $relative
             [void][System.IO.Directory]::CreateDirectory((Split-Path -Path $path -Parent))
@@ -196,8 +196,8 @@ Describe 'Install-DLPayload' {
 
     It 'creates every folder on a first install' {
         $rows = @(Install-DLPayload -Source $script:Source -Destination $script:Destination -Confirm:$false)
-        ($rows | ForEach-Object { '{0}={1}' -f $_.Folder, $_.Mode }) -join ',' | Should -Be 'engine=Created,tray=Created,policy=Created'
-        foreach ($name in 'engine', 'tray', 'policy') { Get-DLTreeState -Path (Join-Path $script:Destination $name) | Should -Be (Get-DLTreeState -Path (Join-Path $script:Source $name)) }
+        ($rows | ForEach-Object { '{0}={1}' -f $_.Folder, $_.Mode }) -join ',' | Should -Be 'engine=Created,tray=Created,policy=Created,tools=Created'
+        foreach ($name in 'engine', 'tray', 'policy', 'tools') { Get-DLTreeState -Path (Join-Path $script:Destination $name) | Should -Be (Get-DLTreeState -Path (Join-Path $script:Source $name)) }
     }
 
     It 'replaces cleanly on upgrade: new content, dropped files gone, no staging leftovers, other folders kept' {
@@ -212,9 +212,9 @@ Describe 'Install-DLPayload' {
 
         $rows = @(Install-DLPayload -Source $next -Destination $script:Destination -Confirm:$false)
         @($rows | ForEach-Object { $_.Mode } | Select-Object -Unique) -join ',' | Should -Be 'Replaced'
-        foreach ($name in 'engine', 'tray', 'policy') { Get-DLTreeState -Path (Join-Path $script:Destination $name) | Should -Be (Get-DLTreeState -Path (Join-Path $next $name)) }
+        foreach ($name in 'engine', 'tray', 'policy', 'tools') { Get-DLTreeState -Path (Join-Path $script:Destination $name) | Should -Be (Get-DLTreeState -Path (Join-Path $next $name)) }
         Test-Path -LiteralPath (Join-Path $script:Destination 'engine\DeadLoad\Private\A.ps1') | Should -BeFalse
-        (Get-DLSiblingNames -Path $script:Destination) -join ',' | Should -Be 'engine,keep,policy,tray'
+        (Get-DLSiblingNames -Path $script:Destination) -join ',' | Should -Be 'engine,keep,policy,tools,tray'
         Get-DLTreeState -Path (Join-Path $script:Destination 'keep') | Should -Be $keep
     }
 
@@ -253,7 +253,7 @@ Describe 'Install-DLPayload' {
         }
         finally { $stream.Dispose() }
         @((New-Object System.IO.DirectoryInfo (Join-Path $script:Destination 'tray')).GetFiles('*.dlold-*')).Count | Should -Be 1
-        (Get-DLSiblingNames -Path $script:Destination) -join ',' | Should -Be 'engine,policy,tray'
+        (Get-DLSiblingNames -Path $script:Destination) -join ',' | Should -Be 'engine,policy,tools,tray'
 
         Install-DLPayload -Source $next -Destination $script:Destination -Confirm:$false | Out-Null
         @((New-Object System.IO.DirectoryInfo (Join-Path $script:Destination 'tray')).GetFiles('*.dlold-*')).Count | Should -Be 0
@@ -566,6 +566,12 @@ Describe 'Build.ps1 -StageOnly' {
     It 'stages the policy templates' {
         Test-Path -LiteralPath (Join-Path $script:Stage 'policy\DeadLoad.admx') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $script:Stage 'policy\en-US\DeadLoad.adml') | Should -BeTrue
+    }
+
+    It 'stages the footprint probe as tools\Measure-AutodeskFootprint.ps1, unchanged' {
+        $staged = Join-Path $script:Stage 'tools\Measure-AutodeskFootprint.ps1'
+        $source = Join-Path $script:RepoRoot 'tools\Measure-AutodeskFootprint.ps1'
+        (Get-FileHash -LiteralPath $staged).Hash | Should -Be (Get-FileHash -LiteralPath $source).Hash
     }
 
     It 'leaves the tray out with -SkipTray and makes no package' {

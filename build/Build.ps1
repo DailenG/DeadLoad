@@ -11,7 +11,8 @@
            when the generator is absent).
         3. Stages <OutputPath>\stage: engine\DeadLoad (the module), engine\Start-DeadLoad.ps1,
            engine\Invoke-DeadLoadUserAction.ps1, tray\DeadLoadTray.exe (+ .config and any
-           dll), policy\. With -StageOnly the build stops here.
+           dll), policy\, tools\Measure-AutodeskFootprint.ps1 (the diagnostic the support
+           bundle runs). With -StageOnly the build stops here.
         4. Assembles <OutputPath>\pack (a working copy of packaging\chocolatey with the stage
            as tools\payload) so the repository is never dirtied.
         5. Signs every .ps1, .psm1, .psd1, .exe and .dll in the package (payload AND the
@@ -139,6 +140,21 @@ foreach ($script in 'Start-DeadLoad.ps1', 'Invoke-DeadLoadUserAction.ps1')
         Write-Warning ('{0} does not exist yet; it is not in the stage.' -f $from)
         $missing.Add(('engine\{0}' -f $script))
     }
+}
+
+# The footprint probe installs to <InstallDir>\tools, where Export-DeadLoadSupportBundle looks
+# for it; it is signed with the rest of the payload.
+$probeSource = Join-Path $repoRoot 'tools\Measure-AutodeskFootprint.ps1'
+if (Test-Path -LiteralPath $probeSource)
+{
+    $stageTools = Join-Path $stage 'tools'
+    [void][System.IO.Directory]::CreateDirectory($stageTools)
+    [System.IO.File]::Copy($probeSource, (Join-Path $stageTools 'Measure-AutodeskFootprint.ps1'), $true)
+}
+else
+{
+    Write-Warning ('{0} does not exist; the support bundle will carry no diagnostic.' -f $probeSource)
+    $missing.Add('tools\Measure-AutodeskFootprint.ps1')
 }
 
 if ($trayFiles.Count -gt 0)

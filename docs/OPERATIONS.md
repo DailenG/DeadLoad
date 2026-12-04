@@ -13,7 +13,7 @@ pwsh -NoProfile -File build\Build.ps1 [-Configuration Release] [-OutputPath out]
 |---|---|
 | Tray | `dotnet build src\tray\DeadLoadTray.csproj -c <Configuration>` into `out\tray`. Missing project or SDK fails the build unless `-SkipTray`. |
 | Policy | `build\New-DeadLoadAdmx.ps1` writes the templates straight into the stage (the committed `policy\` copy is used only when the generator is absent). |
-| Stage | `out\stage\engine\DeadLoad\`, `engine\Start-DeadLoad.ps1`, `engine\Invoke-DeadLoadUserAction.ps1`, `tray\DeadLoadTray.exe` (+ `.config`, any `.dll`), `policy\`. An entry script that does not exist yet is a warning and is named in the summary. `-StageOnly` stops here. |
+| Stage | `out\stage\engine\DeadLoad\`, `engine\Start-DeadLoad.ps1`, `engine\Invoke-DeadLoadUserAction.ps1`, `tray\DeadLoadTray.exe` (+ `.config`, any `.dll`), `policy\`, `tools\Measure-AutodeskFootprint.ps1`. An entry script that does not exist yet is a warning and is named in the summary. `-StageOnly` stops here. |
 | Pack copy | `out\pack` = the nuspec, `packaging\chocolatey\tools\` and the stage as `tools\payload\`. A `<name>.exe.ignore` marker is written beside every exe so Chocolatey does not put the tray on PATH. The repository is never modified. |
 | Sign | Every `.ps1`, `.psm1`, `.psd1`, `.exe` and `.dll` under `out\pack\tools` (payload and Chocolatey scripts) is signed, then verified twice; see section 8. |
 | Pack | `choco pack` into `out\` when `choco` is on PATH. |
@@ -46,7 +46,7 @@ order, every step idempotent:
    present, refused (and kept, with a warning) if the folder or any subfolder is a reparse
    point. Root-folder scheduled tasks whose name contains `FreeSpace` are removed only when an
    action runs a `Get-FreeSpace` script.
-2. Program files: `engine`, `tray` and `policy` are copied to `%ProgramFiles%\DeadLoad` as
+2. Program files: `engine`, `tray`, `policy` and `tools` are copied to `%ProgramFiles%\DeadLoad` as
    `<folder>.new-<id>` siblings and swapped in by rename, so a task never sees a half-copied
    engine. A running tray does not block this: Windows renames the tray folder while its exe
    runs (measured), the tray keeps running from `tray.old-<id>`, the install warns that the old
@@ -223,3 +223,38 @@ menu and notifications, and opening the templates in `gpedit.msc`. Those stay ma
    `%ProgramData%\DeadLoad` and `HKLM\SOFTWARE\DeadLoad` are gone.
 10. **Signed pass**: with a signed package, set `Set-ExecutionPolicy AllSigned -Scope
     LocalMachine`, repeat steps 3 to 5, then revert the snapshot.
+
+## 10. Diagnostic for users
+
+`tools\Measure-AutodeskFootprint.ps1 -Diagnostic` collects a share-safe picture of a user's
+Autodesk disk footprint: folder sizes, file counts, ages and file-type counts for the user's
+Revit, AutoCAD and Civil 3D folders and the machine-wide Autodesk locations it can read,
+installed Autodesk products and versions, running Autodesk processes, Revit.ini journal, cache
+and folder settings (with a count-only summary of `.rvt` files and `*_backup` folders in the
+"Default path for user files" unless that is Documents, Desktop, OneDrive or a Desktop Connector
+workspace), and each AutoCAD release's MOVEBAK folder (`AcetMoveBak`) with a count, size and age
+summary of its `.bak` files. It runs as a normal user (no admin), reads only, never uses the
+network and finishes in about 90 seconds.
+
+It writes `DeadLoad-diagnostic-<yyyyMMdd-HHmmss>.zip` to the user's Desktop (`-Destination`
+changes the folder) with `footprint.json` and `README.txt`, and prints the zip path. Share-safe
+means: no computer, domain or user name, no SID, no file names, paths tokenized
+(`{UserProfile}`, `{LocalAppData}`, ...), and every folder name that is not standard Autodesk or
+Windows structure (projects, hubs, models, people) replaced by `{h:xxxxxxxx}`, an HMAC with a key
+made up for that run and discarded. README.txt explains this to the user.
+
+- **A user runs it** from the folder holding the script (download
+  `https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1`
+  or use the installed copy):
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic`.
+  They attach the zip to the "AutoCAD / Civil 3D feedback" issue form or email it to whoever
+  deployed DeadLoad.
+- **Installed copy**: `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`, signed with
+  the rest of the package.
+- **Collect my logs for support** (tray) adds the same share-safe footprint for the current user
+  as `diagnostic.json` to its support bundle, limited to about 45 seconds. If the probe is missing
+  or fails, the bundle is still created and the tray reports `Partial` ("the disk usage summary
+  could not be added").
+- Without `-Diagnostic`, the probe keeps its field-measurement behavior (all profiles when run
+  elevated or as SYSTEM, raw JSON on the output stream); `-ShareSafe` and `-CurrentUserOnly` can
+  be added separately.

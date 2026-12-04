@@ -50,6 +50,7 @@ function Export-DeadLoadSupportBundle
 
     Write-StubCall -Command 'Export-DeadLoadSupportBundle' -Parameters @{ Days = $Days; Destination = $Destination }
     if ($env:DEADLOAD_STUB_WARN) { Write-Warning 'Not included: one.txt (locked)'; Write-Warning 'Not included: two.txt (locked)' }
+    if ($env:DEADLOAD_STUB_DIAGWARN) { Write-Warning 'Diagnostic not included: Measure-AutodeskFootprint.ps1 was not found beside the engine.' }
     if ($env:DEADLOAD_STUB_THROW) { throw ('Destination not found: {0}' -f $Destination) }
     New-Object System.IO.FileInfo (Join-Path $Destination 'DeadLoad-support-TEST-20260101-000000.zip')
 }
@@ -156,7 +157,7 @@ Export-ModuleMember -Function Invoke-DeadLoad, Export-DeadLoadSupportBundle, Inv
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
         $info.EnvironmentVariables['DEADLOAD_TEST_TRAYPOLICY'] = $Sandbox.PolicyPath
-        foreach ($name in 'DEADLOAD_STUB_WARN', 'DEADLOAD_STUB_THROW', 'DEADLOAD_STUB_RESULT') { [void]$info.EnvironmentVariables.Remove($name) }
+        foreach ($name in 'DEADLOAD_STUB_WARN', 'DEADLOAD_STUB_DIAGWARN', 'DEADLOAD_STUB_THROW', 'DEADLOAD_STUB_RESULT') { [void]$info.EnvironmentVariables.Remove($name) }
         foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = [string]$Environment[$name] }
 
         $process = [System.Diagnostics.Process]::Start($info)
@@ -337,6 +338,24 @@ Describe 'Invoke-DeadLoadUserAction CollectLogs' {
         $run.Lines.Count | Should -Be 1
         $run.Result.Result | Should -Be 'Partial'
         $run.Result.Message | Should -Match '2 file\(s\) could not be included'
+    }
+
+    It 'reports Partial, not skipped files, when only the diagnostic could not be added' {
+        $script:sb = New-DLUASandbox
+        $run = Invoke-DLUAScript -Sandbox $script:sb -Action CollectLogs -Environment @{ DEADLOAD_STUB_DIAGWARN = '1' }
+
+        $run.ExitCode | Should -Be 0
+        $run.Lines.Count | Should -Be 1
+        $run.Result.Result | Should -Be 'Partial'
+        $run.Result.Message | Should -Be 'Logs collected; the disk usage summary could not be added.'
+    }
+
+    It 'names both when files and the diagnostic were left out' {
+        $script:sb = New-DLUASandbox
+        $run = Invoke-DLUAScript -Sandbox $script:sb -Action CollectLogs -Environment @{ DEADLOAD_STUB_WARN = '1'; DEADLOAD_STUB_DIAGWARN = '1' }
+
+        $run.Result.Result | Should -Be 'Partial'
+        $run.Result.Message | Should -Be 'Logs collected; 2 file(s) could not be included; the disk usage summary could not be added.'
     }
 
     It 'exits 1 with one Failed JSON object when the bundle cmdlet throws' {

@@ -86,6 +86,7 @@ Installed layout:
 %ProgramFiles%\DeadLoad\engine\Invoke-DeadLoadUserAction.ps1
 %ProgramFiles%\DeadLoad\tray\DeadLoadTray.exe
 %ProgramFiles%\DeadLoad\policy\DeadLoad.admx, en-US\DeadLoad.adml
+%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1   read-only probe; -Diagnostic writes the share-safe zip
 %ProgramData%\DeadLoad\  last-run.json  runs\<runId>.json  logs\deadload-YYYYMMDD.log
 %LOCALAPPDATA%\DeadLoad\ last-user-action.json  logs\   (tray / user-context actions)
                          analysis.json  last-cleanup.json   (cleanup review, D23, D26)
@@ -107,7 +108,7 @@ Public commands (module `DeadLoad`):
 | `Invoke-DeadLoadCleanup -Category <id[]> [-AnalysisPath <file>] [-AnalysisId <id>]` | Clean (D23): deletes the reviewed intersection; writes and returns `last-cleanup.json`. |
 | `Get-DeadLoadConfiguration [-Trace]` | Effective configuration; `-Trace` returns one row per setting with `Name`, `Value`, `Source` (`Policy`, `Local`, `Default`). |
 | `Get-DeadLoadStatus` | Free space, pressure state, last run summary (reads `last-run.json`; does not scan). |
-| `Export-DeadLoadSupportBundle [-Days 7] [-Destination <dir>]` | Current user: zip journals, worker logs, dumps, AutoCAD error logs and CER reports from the last N days. Read-shares open files. Returns the zip `FileInfo`. |
+| `Export-DeadLoadSupportBundle [-Days 7] [-Destination <dir>]` | Current user: zip journals, worker logs, dumps, AutoCAD error logs and CER reports from the last N days, plus `diagnostic.json` (the share-safe footprint from the installed probe; a warning when it cannot be added). Read-shares open files. Returns the zip `FileInfo`. |
 | `Sync-DeadLoadSchedule` | Re-applies task triggers from the effective schedule settings (D15). |
 
 Modes:

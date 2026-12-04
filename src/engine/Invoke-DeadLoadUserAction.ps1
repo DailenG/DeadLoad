@@ -357,11 +357,18 @@ function Invoke-DLUACollectLogs
     if ($null -eq $zip) { throw 'No support bundle was created.' }
 
     $Result.Path = [string]$zip.FullName
-    $skipped = @($bundleWarnings).Count
-    if ($skipped -gt 0)
+    # "Not included: <file>" warnings are files left out; any other warning (the disk usage
+    # summary, diagnostic.json) is a part of the bundle left out.
+    $warnings = @($bundleWarnings | ForEach-Object { [string]$_ })
+    $skipped = @($warnings | Where-Object { $_ -like 'Not included:*' }).Count
+    $missingParts = $warnings.Count - $skipped
+    if ($skipped -gt 0 -or $missingParts -gt 0)
     {
         $Result.Result = 'Partial'
-        $message = 'Logs collected; {0} file(s) could not be included.' -f $skipped
+        $parts = @()
+        if ($skipped -gt 0) { $parts += ('{0} file(s) could not be included' -f $skipped) }
+        if ($missingParts -gt 0) { $parts += 'the disk usage summary could not be added' }
+        $message = 'Logs collected; {0}.' -f ($parts -join '; ')
     }
     else
     {

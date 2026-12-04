@@ -3,11 +3,18 @@ function Export-DeadLoadSupportBundle
     <#
         .SYNOPSIS
             Zips the current user's recent Revit journals, worker logs, crash dumps, AutoCAD
-            error logs and Autodesk crash reports for support. Returns the zip FileInfo.
+            error logs and Autodesk crash reports for support, plus diagnostic.json (the
+            share-safe disk footprint). Returns the zip FileInfo.
 
         .DESCRIPTION
             Reads with sharing, so journals of a running Revit session are included. Reparse
             points are never followed. Only the current profile is read.
+
+            diagnostic.json comes from tools\Measure-AutodeskFootprint.ps1 -ShareSafe
+            -CurrentUserOnly (installed beside the engine folder, or in the repository's tools
+            folder during development), limited to about 45 seconds. When the probe is missing
+            or fails, the bundle is still created and a warning starting "Diagnostic not
+            included:" says why.
 
         .EXAMPLE
             Export-DeadLoadSupportBundle -Days 3
@@ -52,6 +59,29 @@ function Export-DeadLoadSupportBundle
     $zipPath = Join-Path $Destination ('DeadLoad-support-{0}-{1}.zip' -f $env:COMPUTERNAME, (Get-Date).ToString('yyyyMMdd-HHmmss'))
     if (-not $PSCmdlet.ShouldProcess($zipPath, ('Create support bundle with {0} file(s)' -f $files.Count))) { return }
 
+    # Installed: <ProgramFiles>\DeadLoad\engine\DeadLoad and \tools; repository: src\engine\DeadLoad and \tools.
+    $diagnostic = $null
+    $probe = $null
+    foreach ($relative in '..\..\tools\Measure-AutodeskFootprint.ps1', '..\..\..\tools\Measure-AutodeskFootprint.ps1')
+    {
+        $candidate = [System.IO.Path]::GetFullPath((Join-Path $script:DLModuleRoot $relative))
+        if ([System.IO.File]::Exists($candidate)) { $probe = $candidate; break }
+    }
+    if (-not $probe) { Write-Warning 'Diagnostic not included: Measure-AutodeskFootprint.ps1 was not found beside the engine.' }
+    else
+    {
+        try
+        {
+            $diagnostic = [string](@(& $probe -ShareSafe -CurrentUserOnly -TotalTimeBudgetSeconds 45 -RootTimeBudgetSeconds 20) | Select-Object -Last 1)
+            if (-not $diagnostic) { throw 'the probe returned nothing' }
+        }
+        catch
+        {
+            $diagnostic = $null
+            Write-Warning ('Diagnostic not included: {0}' -f $_.Exception.Message)
+        }
+    }
+
     $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
     try
     {
@@ -72,6 +102,12 @@ function Export-DeadLoadSupportBundle
             {
                 Write-Warning ('Not included: {0} ({1})' -f $file.Entry, $_.Exception.Message)
             }
+        }
+        if ($diagnostic)
+        {
+            $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($diagnostic)
+            $target = $zip.CreateEntry('diagnostic.json', [System.IO.Compression.CompressionLevel]::Optimal).Open()
+            try { $target.Write($bytes, 0, $bytes.Length) } finally { $target.Dispose() }
         }
     }
     finally { $zip.Dispose() }

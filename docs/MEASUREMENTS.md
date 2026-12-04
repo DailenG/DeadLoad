@@ -34,6 +34,12 @@ installer `InstallSource` paths per host that pointed into a user's profile). Th
 1.0.0 wrote 4.7 MB of indented JSON for one host, which the RMM console cut at about 100 KB;
 1.1.0 writes compact JSON and folds folders under 1 MB below depth 1, 411 to 618 KB per host.
 
+Probe 1.2.0 adds `-Diagnostic` (share-safe, current user only, about 90 seconds, no admin
+rights) for samples users send in (README "Send feedback"), with Civil 3D folders, MOVEBAK
+folders (`AcetMoveBak`) and Revit's "Default path for user files" (counts only). A share-safe
+sample replaces folder names below standard Autodesk and Windows folders with per-run codes, so
+it can grade structure, sizes and ages M, not names below standard folders.
+
 ## 2. Hosts (2026-11-03)
 
 All Windows 11 Pro for Workstations (builds 26200 and 26300), Windows PowerShell 5.1, NTFS last
