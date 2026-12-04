@@ -1,12 +1,17 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="site/assets/brand/deadload-mark-onDark.svg"><img src="site/assets/brand/deadload-mark.svg" alt="" width="64" height="64" align="absmiddle"></picture> DeadLoad
 
+[![CI](https://github.com/DailenG/DeadLoad/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DailenG/DeadLoad/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/website-daileng.github.io%2FDeadLoad-informational)](https://daileng.github.io/DeadLoad/)
+
 **Remove the Digital Dead Load.** A transparent Windows cleanup utility that helps identify and
 remove unnecessary files without putting engineering work at risk.
 
 [Website](https://daileng.github.io/DeadLoad/) |
 [Policy generator](https://daileng.github.io/DeadLoad/policy.html) |
 [Operations](docs/OPERATIONS.md) |
-[Install](#install)
+[Install](#install) |
+[Send feedback](#send-feedback)
 
 <p align="center">
   <picture>
@@ -58,6 +63,10 @@ in `gpedit.msc`, a Narrator pass, a real high contrast theme and a second monito
   `.reg` file or a table from a preset ([docs/RECOMMENDED-POLICY.md](docs/RECOMMENDED-POLICY.md)).
 - **Measured results.** The defaults come from measurements on seven engineering workstations.
   Space recovered is counted from confirmed deletions, not estimated.
+- **AutoCAD MOVEBAK backups (opt-in).** Where users send drawing backups to one folder with
+  AutoCAD's MOVEBAK command, the scheduled runs delete `*.bak` files there that have not changed
+  for 30 days. Each user's own folder is found from their AutoCAD settings; policy can name
+  others.
 
 ## Safety
 
@@ -67,14 +76,16 @@ in `gpedit.msc`, a Narrator pass, a real high contrast theme and a second monito
 - **Restricted categories are never cleaned by users.** Revit journals and the other Restricted
   categories are shown in the window but only the scheduled runs act on them, as policy configures.
 - **Protected data types and folders.** Never acted on: `*.rvt *.rfa *.rte *.rft *.dwg *.dwt
-  *.dws *.dxf *.bak *.nwd *.nwf *.nwc *.ifc *.pdf`. Never entered: Documents, Desktop, OneDrive,
+  *.dws *.dxf *.bak *.nwd *.nwf *.nwc *.ifc *.pdf` (one exception: `*.bak` in a MOVEBAK backup
+  folder, only when policy turns that category on). Never entered: Documents, Desktop, OneDrive,
   and Autodesk Desktop Connector, ACC Docs and BIM 360 workspaces. Reparse points are never
   traversed, and a running Revit, AutoCAD, Navisworks or DWG TrueView guards that user's
   Autodesk categories.
 - **Deletion is permanent.** DeadLoad has no quarantine and no undo. Deleted files are not moved
   to the Recycle Bin and cannot be restored by DeadLoad.
 
-Civil 3D is not supported: it was not measured.
+Civil 3D is not supported yet: it was not measured. If you use Civil 3D or AutoCAD, the
+[diagnostic](#send-feedback) helps change that.
 
 ## Install
 
@@ -117,6 +128,29 @@ redacts profile folder names from its output.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\Measure-AutodeskFootprint.ps1 -RootTimeBudgetSeconds 60 -OutFile C:\Windows\Temp\deadload-probe.json
 ```
 
+## Send feedback
+
+Using AutoCAD or Civil 3D? A diagnostic from your workstation tells us which folders your
+products fill and how much, so DeadLoad can support them. It is read-only, needs no admin
+rights, makes no network connection, and is share-safe: it records folder types, sizes, ages
+and settings, never your computer name, user name, or drawing, model, project or journal file
+names.
+
+1. Download [Measure-AutodeskFootprint.ps1](https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1)
+   (installed copies have it in `%ProgramFiles%\DeadLoad\tools`).
+2. From the folder holding it, run:
+
+   ```
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic
+   ```
+
+3. It writes `DeadLoad-diagnostic-<date>.zip` to your Desktop, with a `README.txt` listing what
+   is inside. Attach it to an [AutoCAD / Civil 3D feedback](https://github.com/DailenG/DeadLoad/issues/new/choose)
+   issue, or send it to whoever deployed DeadLoad for you.
+
+With DeadLoad installed, the tray's "Collect my logs for support" adds the same diagnostic to
+its zip. Bugs and ideas: [open an issue](https://github.com/DailenG/DeadLoad/issues/new/choose).
+
 ## Documentation
 
 Read in this order:
@@ -129,6 +163,8 @@ Read in this order:
 5. [docs/OPERATIONS.md](docs/OPERATIONS.md): install, upgrade, uninstall, monitoring.
 6. [docs/RECOMMENDED-POLICY.md](docs/RECOMMENDED-POLICY.md): the recommended configuration.
 
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+
 Design: [design system](docs/design/DEADLOAD_DESIGN_SYSTEM.md),
 [implementation plan](docs/design/IMPLEMENTATION-PLAN.md),
 [engine UI contract](docs/design/ENGINE-UI-CONTRACT.md) and
@@ -140,7 +176,8 @@ Design: [design system](docs/design/DEADLOAD_DESIGN_SYSTEM.md),
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-Tests.ps1
 ```
 
-Runs the Pester suite (5.0 or later) under Windows PowerShell 5.1 and PowerShell 7.
+Runs the Pester suite (5.0 or later) under Windows PowerShell 5.1 and PowerShell 7. CI runs it,
+and the website's tests, on every push and pull request.
 
 ## Credits
 

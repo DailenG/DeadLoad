@@ -45,6 +45,27 @@
 - Site and README show the real DeadLoad window (render harness screenshots, labeled sample data)
   instead of the HTML illustration; the site gains a Screenshots section and the README a header
   with the mark, hero line, screenshot, safety note and install steps.
+- Category `autocad.movebak` (ARCHITECTURE D27, off by default, Restricted): deletes AutoCAD
+  drawing backups (`*.bak`) not modified for 30 days directly in MOVEBAK backup folders. Folders
+  come from the new category settings `Folders` (policy-named `{Token}\...` templates or local
+  fixed-drive paths) and `ReadUserSetting` (each signed-in user's `AcetMoveBak`, used only inside
+  that user's profile, remembered in `%ProgramData%\DeadLoad\state\movebak.json` for runs while
+  the user is signed out). Group Policy templates and the website's policy generator include it.
+- Probe 1.2.0 (`tools/Measure-AutodeskFootprint.ps1`): `-Diagnostic` writes a share-safe
+  `DeadLoad-diagnostic-<timestamp>.zip` (`footprint.json` and `README.txt`) to the user's Desktop:
+  read-only, no admin rights, no network, no computer, user, domain or SID, no drawing, model,
+  project or journal file names (other folder names become per-run codes). `-ShareSafe` and
+  `-CurrentUserOnly` work on their own. Adds Civil 3D user folders, AutoCAD MOVEBAK folders
+  (`AcetMoveBak`, with a `*.bak` summary) and a count-only summary of Revit's "Default path for
+  user files"; protected user-data folders are never entered.
+- The package installs the probe to `%ProgramFiles%\DeadLoad\tools\` (signed with the rest), and
+  "Collect my logs for support" adds the share-safe footprint as `diagnostic.json`, reporting
+  Partial when it cannot be added.
+- Continuous integration: the Pester suite on Windows PowerShell 5.1 and PowerShell 7 and the
+  website's tests run on every push and pull request.
+- Issue forms for AutoCAD / Civil 3D feedback and bug reports; CONTRIBUTING.md, SECURITY.md
+  (private vulnerability reporting) and a pull request template; the repository links the
+  website; the website links feedback.
 
 ### Fixed
 
@@ -53,3 +74,7 @@
 - User-mode runs no longer replace the machine's `last-run.json` or write Application events.
 - A what-if run no longer misses running guarded processes (`Invoke-CimMethod` honored
   `-WhatIf`).
+- `tests\Invoke-Tests.ps1` without `-Path` failed on Windows PowerShell 5.1 ("Missing an argument
+  for parameter 'Path'"): 5.1 leaves `$PSScriptRoot` empty in `param()` defaults of an advanced
+  script.
+- A skip in a protected path now has a plain-language reason text in the cleanup review.
