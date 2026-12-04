@@ -80,8 +80,11 @@ window). Plan and progress: [ROADMAP.md](ROADMAP.md).
   Autodesk categories.
 - **Deletion is permanent.** DeadLoad has no quarantine and no undo. Deleted files are not moved
   to the Recycle Bin and cannot be restored by DeadLoad.
+- **No warranty.** DeadLoad is provided "as is", without warranty of any kind, under the
+  [MIT License](LICENSE). Pilot it in report-only mode before you let it delete.
 
-Civil 3D is not supported yet: it was not measured. If you use Civil 3D or AutoCAD, the
+Civil 3D is not supported yet: it was not measured, and DeadLoad has no Civil 3D rules. If you
+use Civil 3D or AutoCAD, the
 [diagnostic](#send-feedback) helps change that.
 
 ## Install
@@ -99,9 +102,14 @@ choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
 
 The build needs PowerShell 7, the .NET SDK pinned in `global.json` (for the tray) and Chocolatey
 (to pack); without signing configured it is an unsigned development build and says so. DeadLoad
-runs on Windows 10 21H2 or later and Windows 11, with Windows PowerShell 5.1 and .NET Framework
-4.8. Package parameters, upgrade, uninstall and monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md).
-Releases and versioning: [docs/RELEASING.md](docs/RELEASING.md).
+is tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8; Windows 10 21H2 or
+later is meant to work, and verifying it is planned. Package parameters, upgrade, uninstall and
+monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
+[docs/RELEASING.md](docs/RELEASING.md).
+
+The Group Policy templates (ADMX and ADML) are also a separate download for a central store:
+`DeadLoad-PolicyTemplates-<version>.zip` from the latest release on the
+[Releases page](https://github.com/DailenG/DeadLoad/releases) (from 0.2.0 on).
 
 ## See what it would do
 
@@ -135,8 +143,9 @@ rights, makes no network connection, and is share-safe: it records folder types,
 and settings, never your computer name, user name, or drawing, model, project or journal file
 names.
 
-1. Download [Measure-AutodeskFootprint.ps1](https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1)
-   (installed copies have it in `%ProgramFiles%\DeadLoad\tools`).
+1. Download [Measure-AutodeskFootprint.ps1](https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1)
+   from the latest release (from 0.2.0 on; the [Releases page](https://github.com/DailenG/DeadLoad/releases)
+   lists every version). Installed copies have it in `%ProgramFiles%\DeadLoad\tools`.
 2. From the folder holding it, run:
 
    ```
@@ -177,14 +186,21 @@ Design: [design system](docs/design/DEADLOAD_DESIGN_SYSTEM.md),
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-Tests.ps1
 ```
 
-Runs the Pester suite (5.0 or later) under Windows PowerShell 5.1 and PowerShell 7. CI runs it,
-and the website's tests, on every push and pull request.
+Runs the Pester suite (5.0 or later) under Windows PowerShell 5.1 and PowerShell 7. The CI
+workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs it, and the website's tests,
+on every push and pull request to `main`.
 
 ## Credits
 
 DeadLoad reuses design and code from [Get-FreeSpace](https://github.com/DailenG/get-freespace)
 2.0 by Dailen Gunter (per-item retention plans, measured freed bytes, last-access tracking check).
 
-## License
+## Legal
 
-MIT. See [LICENSE](LICENSE).
+Copyright (c) 2026 Dailen Gunter. MIT License: see [LICENSE](LICENSE). DeadLoad is provided "as
+is", without warranty of any kind.
+
+DeadLoad is not affiliated with, endorsed by or sponsored by Autodesk, Inc. Autodesk, Revit,
+AutoCAD, Civil 3D, Navisworks and DWG TrueView are registered trademarks or trademarks of
+Autodesk, Inc. in the USA and other countries. They are used here only to name the products
+whose files DeadLoad manages.

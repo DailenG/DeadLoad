@@ -408,7 +408,8 @@ namespace DeadLoad.Tray.Ui
             card.Controls.Add(Views.Body("A transparent Windows cleanup utility that helps identify and remove unnecessary files without putting engineering work at risk."));
             card.Controls.Add(new Divider());
             var facts = new FactList();
-            facts.Add("License", "MIT License", false);
+            facts.Add("License", "MIT License, provided as is, without warranty. Copyright (c) 2026 Dailen Gunter.", false);
+            facts.Add("Trademarks", "Not affiliated with or endorsed by Autodesk, Inc. Autodesk, Revit, AutoCAD, Civil 3D, Navisworks and DWG TrueView are trademarks of Autodesk, Inc.", false);
             facts.Add("Privacy", "No telemetry is collected.", false);
             card.Controls.Add(facts);
             var link = new LinkLabel

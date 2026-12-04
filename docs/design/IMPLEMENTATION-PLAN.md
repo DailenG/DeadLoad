@@ -18,49 +18,52 @@ conventions, then the image.
 
 ## 2. Decisions this plan makes (adapting the spec to the architecture)
 
-1. **One desktop binary.** The design's app shell grows out of the existing tray exe
-   (WinForms, net48): the report window becomes the DeadLoad window. No WinUI 3 or new runtime:
-   D5 chose net48 so nothing has to be deployed beside the exe, and a managed workstation fleet
-   is the target. WinForms gets the tokens through a small owner-drawn theme layer (Segoe UI
-   Variable with Segoe UI fallback, 4 px spacing, 6 to 8 px radius, focus ring `#0078D4`), with
-   the system high-contrast colors taking over whenever Windows high contrast is on.
-2. **Who cleans what.** DeadLoad is administered by policy and cleans as SYSTEM. The interactive
-   **Analyze, Review, Clean** flow covers what a standard user may clean: their own profile's
-   user-action categories, without elevation. Machine-wide categories appear in the same view
-   from the last SYSTEM report, read-only, with **Request a cleanup** (the SYSTEM task, policy
-   governed). Nothing in the window elevates.
-3. **Clean deletes only what was reviewed.** Analyze runs the engine report-only and keeps the
-   item list; Clean passes that list back and the engine deletes the intersection of it and a
-   fresh plan (so an item that became protected since Analyze, or is now in use, is skipped and
-   shown as skipped). The result separates *estimated* (Analyze) from *recovered* (confirmed
-   deletions), which the engine already reports.
-4. **Risk tiers are data.** Each category in `Data/Defaults.psd1` gets `Risk = Routine | Review |
-   Restricted`, mapped from the decisions already made (ARCHITECTURE section 7): temp files,
-   CER crash reports and installer logs Routine; Revit web and PAC caches Review (they rebuild
-   or re-download); journals, collaboration cache, old Revit versions and installers Restricted.
-   Review and Restricted are unselected in the UI by default; Restricted needs an extra
-   confirmation line. The ADMX explain text shows the tier.
-5. **Presets are policy, not a user setting.** The design's "Presets" page becomes **Settings**:
-   the effective configuration with its source (policy, local, default), read-only, from
-   `Get-DeadLoadConfiguration -Trace`. Presets for administrators live in the website's policy
-   generator (section 4).
-6. **Claims.** The image's "Safe & Reversible", "No design files or project data are affected",
-   "Clean Up (12.6 GB)" button and Civil 3D mention are not used: DeadLoad has no quarantine or
-   rollback, the primary action is **Review Cleanup**, and Civil 3D was not measured (no
-   installs). Copy says what is protected (section 4 of the PRD) and that deletion is permanent.
-7. **Tokens live once.** `design/tokens.json` holds colors (light and dark), type, spacing,
-   radius and focus; a build step writes `site/assets/tokens.css` and `src/tray/Theme.g.cs`.
-8. **Icon geometry lives once.** `build/New-DeadLoadBrand.ps1` defines the stacked-slab mark as
-   polygons, writes the SVGs (primary, one-color, lockups, favicon) and renders the PNG sizes
-   (16, 20, 24, 32, 40, 48, 64, 256) and the multi-size ICO with System.Drawing from the same
-   coordinates, so no image tool is added. 16 px gets its own simplified silhouette (pixel
-   aligned), as the spec requires legibility at taskbar sizes.
-9. **Website is static.** `site/` is plain HTML, CSS and a little JavaScript (no framework, no
-   build dependency, Inter not bundled: system fallback), deployable to GitHub Pages by a
-   workflow once the repository has a remote. Download links point only at real releases; until
-   one exists the page shows build-from-source and Chocolatey instructions.
-10. **ASCII rule.** AGENTS.md requires 7-bit ASCII. The two design documents contain typographic
-    dashes and quotes; they are committed with those normalized to ASCII (content unchanged).
+Numbered UI-1 to UI-10; UI-NOTES.md section 2 continues at UI-11. These are design-slice choices,
+not entries in the ARCHITECTURE decision register (D-ids).
+
+- **UI-1. One desktop binary.** The design's app shell grows out of the existing tray exe
+  (WinForms, net48): the report window becomes the DeadLoad window. No WinUI 3 or new runtime:
+  D5 chose net48 so nothing has to be deployed beside the exe, and a managed workstation fleet
+  is the target. WinForms gets the tokens through a small owner-drawn theme layer (Segoe UI
+  Variable with Segoe UI fallback, 4 px spacing, 6 to 8 px radius, focus ring `#0078D4`), with
+  the system high-contrast colors taking over whenever Windows high contrast is on.
+- **UI-2. Who cleans what.** DeadLoad is administered by policy and cleans as SYSTEM. The interactive
+  **Analyze, Review, Clean** flow covers what a standard user may clean: their own profile's
+  user-action categories, without elevation. Machine-wide categories appear in the same view
+  from the last SYSTEM report, read-only, with **Request a cleanup** (the SYSTEM task, policy
+  governed). Nothing in the window elevates.
+- **UI-3. Clean deletes only what was reviewed.** Analyze runs the engine report-only and keeps the
+  item list; Clean passes that list back and the engine deletes the intersection of it and a
+  fresh plan (so an item that became protected since Analyze, or is now in use, is skipped and
+  shown as skipped). The result separates *estimated* (Analyze) from *recovered* (confirmed
+  deletions), which the engine already reports.
+- **UI-4. Risk tiers are data.** Each category in `Data/Defaults.psd1` gets `Risk = Routine | Review |
+  Restricted`, mapped from the decisions already made (ARCHITECTURE section 7): temp files,
+  CER crash reports and installer logs Routine; Revit web and PAC caches Review (they rebuild
+  or re-download); journals, collaboration cache, old Revit versions and installers Restricted.
+  Review and Restricted are unselected in the UI by default; Restricted needs an extra
+  confirmation line. The ADMX explain text shows the tier.
+- **UI-5. Presets are policy, not a user setting.** The design's "Presets" page becomes **Settings**:
+  the effective configuration with its source (policy, local, default), read-only, from
+  `Get-DeadLoadConfiguration -Trace`. Presets for administrators live in the website's policy
+  generator (section 4).
+- **UI-6. Claims.** The image's "Safe & Reversible", "No design files or project data are affected",
+  "Clean Up (12.6 GB)" button and Civil 3D mention are not used: DeadLoad has no quarantine or
+  rollback, the primary action is **Review Cleanup**, and Civil 3D was not measured (no
+  installs). Copy says what is protected (section 4 of the PRD) and that deletion is permanent.
+- **UI-7. Tokens live once.** `design/tokens.json` holds colors (light and dark), type, spacing,
+  radius and focus; a build step writes `site/assets/tokens.css` and `src/tray/Theme.g.cs`.
+- **UI-8. Icon geometry lives once.** `build/New-DeadLoadBrand.ps1` defines the stacked-slab mark as
+  polygons, writes the SVGs (primary, one-color, lockups, favicon) and renders the PNG sizes
+  (16, 20, 24, 32, 40, 48, 64, 256) and the multi-size ICO with System.Drawing from the same
+  coordinates, so no image tool is added. 16 px gets its own simplified silhouette (pixel
+  aligned), as the spec requires legibility at taskbar sizes.
+- **UI-9. Website is static.** `site/` is plain HTML, CSS and a little JavaScript (no framework, no
+  build dependency, Inter not bundled: system fallback), deployable to GitHub Pages by a
+  workflow once the repository has a remote. Download links point only at real releases; until
+  one exists the page shows build-from-source and Chocolatey instructions.
+- **UI-10. ASCII rule.** AGENTS.md requires 7-bit ASCII. The two design documents contain typographic
+  dashes and quotes; they are committed with those normalized to ASCII (content unchanged).
 
 ## 3. Component inventory (from spec section 7)
 

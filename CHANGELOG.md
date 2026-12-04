@@ -58,6 +58,9 @@ All notable changes to DeadLoad are recorded here. The format follows
   AutoCAD / Civil 3D feedback, feature request, question, release checklist), contributing guide,
   security policy with private vulnerability reporting, continuous integration on Windows
   PowerShell 5.1 and PowerShell 7 that also builds and self-tests the tray.
+- The README, website, DeadLoad window and Chocolatey package state that DeadLoad is not
+  affiliated with Autodesk, name the Autodesk trademarks, and say there is no warranty.
+- Contribution terms: contributions are licensed under MIT, with a DCO sign-off.
 
 ### Changed
 
@@ -70,6 +73,12 @@ All notable changes to DeadLoad are recorded here. The format follows
   Partial with its report instead of being killed.
 - Chocolatey package metadata links the license, project, source, documentation, issues and
   release notes.
+- The diagnostic and the Group Policy templates are downloaded from the latest release instead of
+  the main branch.
+- The README and website describe only released behavior: the MOVEBAK category and its `*.bak`
+  exception, what the integrity check covers, which Windows versions are tested, and that Civil 3D
+  is not supported yet.
+- A release can be tried as an unsigned dry run before tagging.
 
 ### Fixed
 

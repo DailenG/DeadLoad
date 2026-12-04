@@ -17,7 +17,7 @@
     <releaseNotes>https://github.com/DailenG/DeadLoad/releases</releaseNotes>
     <tags>deadload autodesk revit autocad disk-space cleanup retention admin</tags>
     <summary>Disk space management for Autodesk Revit and AutoCAD workstations.</summary>
-    <description>DeadLoad manages the disk space Autodesk Revit and AutoCAD leave on Windows workstations: journals, worker logs, crash dumps, web, graphics and accelerator caches, autosave and temp leftovers, installer extracts and crash reports. It runs unattended as SYSTEM from its own scheduled tasks, applies log-management style retention with a free-space floor and target, treats Revit journals as records, is configured by Group Policy (ADMX included) and gives each user a tray app for self-service.
+    <description>DeadLoad manages the disk space Autodesk Revit and AutoCAD leave on Windows workstations: journals, worker logs, crash dumps, web, graphics and accelerator caches, autosave and temp leftovers, installer extracts and crash reports. It runs unattended as SYSTEM from its own scheduled tasks, applies log-management style retention with a free-space floor and target, treats Revit journals as records, is configured by Group Policy (ADMX included) and gives each user a tray app for self-service. Not affiliated with or endorsed by Autodesk, Inc. Autodesk, Revit, AutoCAD, Civil 3D, Navisworks and DWG TrueView are trademarks of Autodesk, Inc.
 
 Package parameters:
 

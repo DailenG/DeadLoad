@@ -16,7 +16,10 @@ names, SIDs and journal file names and stays in `measurements/raw/` (gitignored)
 ## 1. How to measure
 
 Run the read-only probe on a workstation with the products installed, elevated or as SYSTEM so
-every profile is visible:
+every profile is visible. Use `tools\Measure-AutodeskFootprint.ps1` from a clone, or download the
+signed copy from the latest release
+(https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1, from
+0.2.0 on):
 
 ```
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\Measure-AutodeskFootprint.ps1 -RootTimeBudgetSeconds 60 -OutFile C:\Windows\Temp\deadload-probe.json

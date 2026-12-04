@@ -2,7 +2,7 @@
     .SYNOPSIS
         Writes the DeadLoad brand assets (mark SVGs, lockups, favicon, PNG sizes, multi-size ICO)
         from one set of polygon coordinates (docs/design/DEADLOAD_DESIGN_SYSTEM.md section 5,
-        docs/design/IMPLEMENTATION-PLAN.md decision 8).
+        docs/design/IMPLEMENTATION-PLAN.md UI-8).
 
     .DESCRIPTION
         Geometry. The mark is three stacked structural slabs drawn in 2:1 dimetric projection

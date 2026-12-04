@@ -31,4 +31,7 @@ products themselves.
 
 ## Supported versions
 
-DeadLoad is pre-release. Only the `main` branch is supported; fixes land there.
+DeadLoad is pre-1.0: only the latest release on the
+[Releases page](https://github.com/DailenG/DeadLoad/releases) gets security fixes, and a fix ships
+as a new release. Until the first release, only the `main` branch is supported. Report through
+private vulnerability reporting as described above.

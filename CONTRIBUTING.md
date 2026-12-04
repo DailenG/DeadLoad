@@ -112,5 +112,14 @@ closes with the MEASUREMENTS.md commit that grades it.
 
 AutoCAD, Civil 3D and other product data help decide what DeadLoad can clean. Use the
 "AutoCAD / Civil 3D feedback" issue form and attach the share-safe zip from
-`tools\Measure-AutodeskFootprint.ps1 -Diagnostic`. Report security issues as described in
-[SECURITY.md](SECURITY.md).
+`Measure-AutodeskFootprint.ps1 -Diagnostic` (from the latest release on the
+[Releases page](https://github.com/DailenG/DeadLoad/releases), or `tools\` in a clone). Report
+security issues as described in [SECURITY.md](SECURITY.md).
+
+## Contribution terms
+
+DeadLoad is MIT licensed, and contributions are accepted under the same license (inbound =
+outbound). Sign off every commit (`git commit -s`) to certify the
+[Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or
+have the right to submit it under the MIT License. DeadLoad is not affiliated with Autodesk; do
+not submit Autodesk code, binaries or documentation text.

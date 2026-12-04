@@ -11,8 +11,9 @@ body:
 
         **How to make the diagnostic zip**
 
-        1. Download the probe: https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1
-           (if DeadLoad is installed, it is already at `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`).
+        1. Download the probe from the latest release: https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1
+           (published from 0.2.0 on; every version is on https://github.com/DailenG/DeadLoad/releases).
+           If DeadLoad is installed, it is already at `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`.
         2. From the folder holding it, run as your normal user:
 
            ```

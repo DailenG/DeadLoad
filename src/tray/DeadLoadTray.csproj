@@ -20,7 +20,7 @@
     <Product>DeadLoad</Product>
     <AssemblyTitle>DeadLoad tray</AssemblyTitle>
     <Description>Per-user tray companion for the DeadLoad disk cleanup engine.</Description>
-    <Copyright>DeadLoad contributors</Copyright>
+    <Copyright>Copyright (c) 2026 Dailen Gunter</Copyright>
     <!-- Development default only. build/Build.ps1 stamps ModuleVersion of the engine manifest
          (the one hand-edited version) with -p:Version, and -p:SourceRevisionId with -Release. -->
     <Version>0.0.0</Version>

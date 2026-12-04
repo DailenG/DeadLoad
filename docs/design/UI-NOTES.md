@@ -27,103 +27,107 @@ draws, the known limits and the QA checklist with its results.
 
 ## 2. Decisions
 
-1. **Shell.** Native title bar with the brand icon (the embedded multi-size ICO), a 200 px left rail
-   (Cleanup, Details, History, Settings, About) and a status footer. One instance, owned by the
-   tray: the bold top menu item "Open DeadLoad" and a double-click on the icon open Cleanup, "View
-   last report" opens Details. Closing the window while Analyze or Clean runs only hides it (the
-   tray shows the same window again with the result); exiting the tray disposes it.
-2. **Rail.** Navy rail with a blue fill for the selected page, as the reference board shows (the
-   design system allows the navy navigation variant). One tab stop: Up and Down (Home, End) change
-   the page, Alt+1 to Alt+5 work anywhere in the window. The focus ring on the rail is the rail text
-   color (white on navy): a blue ring would vanish into the blue selection.
-3. **Theme.** Light or dark from `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
-   `AppsUseLightTheme` (absent means light), re-read on `SystemEvents.UserPreferenceChanged`; the
-   view is rebuilt from page state, so nothing a user selected is lost. Dark mode sets
-   `DwmSetWindowAttribute(20)` (19 on builds before 20H1) on the window and the dialog, and the
-   `DarkMode_Explorer` theme on lists and text boxes (dark scroll bars). High contrast
-   (`SystemInformation.HighContrast`) uses `SystemColors` only: buttons become standard system
-   buttons, lists are drawn by Windows, the owner-drawn rows, badges and bars use the system window,
-   text and highlight colors with outlines instead of tints.
-4. **Scaling.** The window scales itself: every pixel metric goes through `ThemeManager.S()` and every
-   font is created in pixels, from the window's DPI. `AutoScaleMode` is `None`, not `Dpi` as the
-   slice brief suggested, on purpose: WinForms 4.8 does not auto-scale controls added after the form
-   loaded (every category row and table is added after Analyze), and point-size fonts render at
-   the system DPI, not the monitor's, under PerMonitorV2. `WM_DPICHANGED` is handled by the window
-   (new factor, the suggested bounds, a rebuild). The manifest already declared PerMonitorV2.
-5. **150 percent renders.** `Form.Scale(1.5)` scales bounds but not fonts or owner-drawn metrics, so
-   it would not show what a 144 DPI monitor shows. The harness sets the same factor the window uses
-   at 144 DPI (`ThemeManager.RenderScale = 1.5` at 96 DPI) and builds every view with it.
-6. **Fonts.** Segoe UI Variable Text for text and Segoe UI Variable Display for headings when
-   installed, else Segoe UI; Cascadia Code, else Consolas, for paths and raw JSON. Semibold uses the
-   installed semibold family (GDI truncates names to 31 characters: `Segoe UI Variable Display
-   Semib`), else bold. **Tabular figures:** measured with GDI at 14 px, ten "1" digits are 59 px
-   in Segoe UI Variable and 89 px like every other digit in Segoe UI, so size and count columns use
-   Segoe UI (every digit one width) and are right aligned; the large metric number keeps the display
-   face.
-7. **Text measurement.** `TextRenderer.MeasureText` without a device context kept GDI's side padding
-   despite `NoPadding` (measured: "8.0" at 28 px semibold, 56 px without a Graphics, 39 px with one);
-   all measurement goes through one bitmap Graphics, as all drawing does.
-8. **Focus.** Every focusable control shows a 2 px ring in `focusRing`, 2 px outside its body, and
-   focus cues are on from the start (`WM_CHANGEUISTATE`). Buttons reserve the ring's room on every
-   side; button bars "bleed" out by that room so the button bodies line up with the text (a negative
-   margin did not move the bar in the first renders, so `StackPanel` applies the bleed itself).
-9. **Category rows.** One tab stop per row: Space toggles the checkbox, Enter (or Right and Left)
-   shows and hides the items, Up and Down move between rows. Routine rows with items start checked,
-   Review rows unchecked; a row with nothing to clean shows a disabled box and "Nothing to clean here
-   right now."; an unavailable row (Restricted, machine-wide, not deleting) has a lock in the
-   checkbox column and no checkbox, with "Managed by your administrator; not cleaned from here." for
-   Restricted and the engine's `unavailableText` otherwise. Order: offered rows with items (Routine,
-   then Review), then empty offered rows, then unavailable rows. Only checked, offered ids are sent
-   to Clean; an id outside `[A-Za-z0-9._-]` is refused before any process starts.
-10. **Review and Clean.** "Review Cleanup" is the only way to the Clean button and is disabled with
-    nothing selected or in report-only mode. The confirmation text is the brief's sentence with
-    plural handling ("1 selected file across 1 category"); a folder item counts as its measured
-    files. Cancel has the focus and is the Escape key; the dialog has no AcceptButton, so Enter
-    never cleans unless the Clean button itself has the focus.
-11. **Cancel.** Analyze can be canceled (the process is killed: Analyze is report-only and
-    `analysis.json` is replaced atomically or not at all). Clean cannot: stopping partway would
-    leave no `last-cleanup.json`; the view says so.
-12. **Estimated and recovered.** The metric before Clean carries "Estimated" (analysis bytes); the
-    Complete view carries "Recovered" (`freedBytes`) and says "of an estimated X". Volume free space
-    is shown only as capacity, never as recovered.
-13. **Skip reasons.** `Locked` is shown with the design system's copy "File in use; skipped."; other
-    reasons show the engine's `reasonText`.
-14. **Refusals and errors.** A refusal shows "Nothing was deleted." with the engine's reason (its
-    "Nothing was deleted:" lead-in removed) and offers Analyze Again. A failure shows the message and
-    stderr under "Technical details". Disabled (policy or engine off) shows "Cleanup is turned off
-    by your administrator." and no Analyze button; the window re-reads `Tray.AllowCleanTemp` each
-    time Cleanup is shown and before Analyze and Clean (the script re-checks it anyway).
-15. **This computer.** Last machine maintenance from `last-run.json` (result, time, recovered,
-    skipped) and "Request a cleanup" when `Tray.AllowRequestCleanup` allows it. It shares the tray's
-    requested-run watch (30 s polls for up to 90 minutes); the card updates when the new report
-    lands, and the tray still shows its "Cleanup finished" notification.
-16. **Configuration.** The Settings page runs `-Action Configuration`. The trace has 315 rows on a
-    default install (measured, 26 KB of JSON), so the script writes
-    `%LOCALAPPDATA%\DeadLoad\configuration.json` and prints only its path (contract section 10).
-    It is not gated by any tray policy. The page shows section, setting, value and source (Policy,
-    User policy, Local, Default; "Ignored (Policy: reason)" for a rejected value), read-only.
-17. **Details and History.** Details lists the machine run per category (outcome, items found,
-    recovered, skipped) with display names from the analysis or the installed engine's
-    `Data\Defaults.psd1` (read as text with a pattern, never executed; the id when neither has it)
-    and the user's last cleanup (deleted and skipped items), each with "Show raw report". History
-    reads the newest 200 files of `%ProgramData%\DeadLoad\runs` and of `%LOCALAPPDATA%\DeadLoad\runs`
-    plus `last-cleanup.json`, off the UI thread; unreadable files are counted and named as such.
-18. **About.** Icon, name, version (assembly, and the engine's `ModuleVersion` read from the
-    installed manifest), the design system's short description, the license (MIT), the repository link
-    (opened in the browser only on click) and "No telemetry is collected." Verified: a search of
-    `src/` for `http`, `WebClient`, `HttpClient`, `WebRequest`, `Invoke-WebRequest`,
-    `Invoke-RestMethod`, `TcpClient`, `System.Net.` and `telemetry` finds only XML namespaces, the
-    module's license URI, the About link and the About sentence.
-19. **Tokens and derived colors.** One token was added: `font.sizePx.appPageTitle` = 24 (page
-    titles; the design system allows 20 to 28). Derived, not tokens (all in `Theme.cs`): button hover
-    and pressed (blue 12 and 24 percent toward black in light; 14 percent toward white and black in
-    dark), the tone tints (token mixed into the card, 10 percent light, 14 percent dark), the tone
-    text on tints (token 15 percent deeper in light, brighter in dark: the plain tokens on their tints
-    measured 3.86 to 4.27:1), the secondary button outline (border mixed 55 percent toward slate in
-    light, 35 percent toward secondary text in dark, for 3:1).
-20. **Motion.** The only animation is the indeterminate progress segment (a 33 ms timer). With
-    Windows animations off (`SystemInformation.UIEffectsEnabled` false) it is a row of static marks
-    instead, never a partial fill that would read as a percentage. No transitions.
+Numbered UI-11 to UI-30, continuing IMPLEMENTATION-PLAN.md section 2 (UI-1 to UI-10). These are
+window implementation choices, not entries in the ARCHITECTURE decision register (D-ids).
+
+- **UI-11. Shell.** Native title bar with the brand icon (the embedded multi-size ICO), a 200 px left rail
+  (Cleanup, Details, History, Settings, About) and a status footer. One instance, owned by the
+  tray: the bold top menu item "Open DeadLoad" and a double-click on the icon open Cleanup, "View
+  last report" opens Details. Closing the window while Analyze or Clean runs only hides it (the
+  tray shows the same window again with the result); exiting the tray disposes it.
+- **UI-12. Rail.** Navy rail with a blue fill for the selected page, as the reference board shows (the
+  design system allows the navy navigation variant). One tab stop: Up and Down (Home, End) change
+  the page, Alt+1 to Alt+5 work anywhere in the window. The focus ring on the rail is the rail text
+  color (white on navy): a blue ring would vanish into the blue selection.
+- **UI-13. Theme.** Light or dark from `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+  `AppsUseLightTheme` (absent means light), re-read on `SystemEvents.UserPreferenceChanged`; the
+  view is rebuilt from page state, so nothing a user selected is lost. Dark mode sets
+  `DwmSetWindowAttribute(20)` (19 on builds before 20H1) on the window and the dialog, and the
+  `DarkMode_Explorer` theme on lists and text boxes (dark scroll bars). High contrast
+  (`SystemInformation.HighContrast`) uses `SystemColors` only: buttons become standard system
+  buttons, lists are drawn by Windows, the owner-drawn rows, badges and bars use the system window,
+  text and highlight colors with outlines instead of tints.
+- **UI-14. Scaling.** The window scales itself: every pixel metric goes through `ThemeManager.S()` and every
+  font is created in pixels, from the window's DPI. `AutoScaleMode` is `None`, not `Dpi` as the
+  slice brief suggested, on purpose: WinForms 4.8 does not auto-scale controls added after the form
+  loaded (every category row and table is added after Analyze), and point-size fonts render at
+  the system DPI, not the monitor's, under PerMonitorV2. `WM_DPICHANGED` is handled by the window
+  (new factor, the suggested bounds, a rebuild). The manifest already declared PerMonitorV2.
+- **UI-15. 150 percent renders.** `Form.Scale(1.5)` scales bounds but not fonts or owner-drawn metrics, so
+  it would not show what a 144 DPI monitor shows. The harness sets the same factor the window uses
+  at 144 DPI (`ThemeManager.RenderScale = 1.5` at 96 DPI) and builds every view with it.
+- **UI-16. Fonts.** Segoe UI Variable Text for text and Segoe UI Variable Display for headings when
+  installed, else Segoe UI; Cascadia Code, else Consolas, for paths and raw JSON. Semibold uses the
+  installed semibold family (GDI truncates names to 31 characters: `Segoe UI Variable Display
+  Semib`), else bold. **Tabular figures:** measured with GDI at 14 px, ten "1" digits are 59 px
+  in Segoe UI Variable and 89 px like every other digit in Segoe UI, so size and count columns use
+  Segoe UI (every digit one width) and are right aligned; the large metric number keeps the display
+  face.
+- **UI-17. Text measurement.** `TextRenderer.MeasureText` without a device context kept GDI's side padding
+  despite `NoPadding` (measured: "8.0" at 28 px semibold, 56 px without a Graphics, 39 px with one);
+  all measurement goes through one bitmap Graphics, as all drawing does.
+- **UI-18. Focus.** Every focusable control shows a 2 px ring in `focusRing`, 2 px outside its body, and
+  focus cues are on from the start (`WM_CHANGEUISTATE`). Buttons reserve the ring's room on every
+  side; button bars "bleed" out by that room so the button bodies line up with the text (a negative
+  margin did not move the bar in the first renders, so `StackPanel` applies the bleed itself).
+- **UI-19. Category rows.** One tab stop per row: Space toggles the checkbox, Enter (or Right and Left)
+  shows and hides the items, Up and Down move between rows. Routine rows with items start checked,
+  Review rows unchecked; a row with nothing to clean shows a disabled box and "Nothing to clean here
+  right now."; an unavailable row (Restricted, machine-wide, not deleting) has a lock in the
+  checkbox column and no checkbox, with "Managed by your administrator; not cleaned from here." for
+  Restricted and the engine's `unavailableText` otherwise. Order: offered rows with items (Routine,
+  then Review), then empty offered rows, then unavailable rows. Only checked, offered ids are sent
+  to Clean; an id outside `[A-Za-z0-9._-]` is refused before any process starts.
+- **UI-20. Review and Clean.** "Review Cleanup" is the only way to the Clean button and is disabled with
+  nothing selected or in report-only mode. The confirmation text is the brief's sentence with
+  plural handling ("1 selected file across 1 category"); a folder item counts as its measured
+  files. Cancel has the focus and is the Escape key; the dialog has no AcceptButton, so Enter
+  never cleans unless the Clean button itself has the focus.
+- **UI-21. Cancel.** Analyze can be canceled (the process is killed: Analyze is report-only and
+  `analysis.json` is replaced atomically or not at all). Clean cannot: stopping partway would
+  leave no `last-cleanup.json`; the view says so.
+- **UI-22. Estimated and recovered.** The metric before Clean carries "Estimated" (analysis bytes); the
+  Complete view carries "Recovered" (`freedBytes`) and says "of an estimated X". Volume free space
+  is shown only as capacity, never as recovered.
+- **UI-23. Skip reasons.** `Locked` is shown with the design system's copy "File in use; skipped."; other
+  reasons show the engine's `reasonText`.
+- **UI-24. Refusals and errors.** A refusal shows "Nothing was deleted." with the engine's reason (its
+  "Nothing was deleted:" lead-in removed) and offers Analyze Again. A failure shows the message and
+  stderr under "Technical details". Disabled (policy or engine off) shows "Cleanup is turned off
+  by your administrator." and no Analyze button; the window re-reads `Tray.AllowCleanTemp` each
+  time Cleanup is shown and before Analyze and Clean (the script re-checks it anyway).
+- **UI-25. This computer.** Last machine maintenance from `last-run.json` (result, time, recovered,
+  skipped) and "Request a cleanup" when `Tray.AllowRequestCleanup` allows it. It shares the tray's
+  requested-run watch (30 s polls for up to 90 minutes); the card updates when the new report
+  lands, and the tray still shows its "Cleanup finished" notification.
+- **UI-26. Configuration.** The Settings page runs `-Action Configuration`. The trace has 315 rows on a
+  default install (measured, 26 KB of JSON), so the script writes
+  `%LOCALAPPDATA%\DeadLoad\configuration.json` and prints only its path (contract section 10).
+  It is not gated by any tray policy. The page shows section, setting, value and source (Policy,
+  User policy, Local, Default; "Ignored (Policy: reason)" for a rejected value), read-only.
+- **UI-27. Details and History.** Details lists the machine run per category (outcome, items found,
+  recovered, skipped) with display names from the analysis or the installed engine's
+  `Data\Defaults.psd1` (read as text with a pattern, never executed; the id when neither has it)
+  and the user's last cleanup (deleted and skipped items), each with "Show raw report". History
+  reads the newest 200 files of `%ProgramData%\DeadLoad\runs` and of `%LOCALAPPDATA%\DeadLoad\runs`
+  plus `last-cleanup.json`, off the UI thread; unreadable files are counted and named as such.
+- **UI-28. About.** Icon, name, version (assembly, and the engine's `ModuleVersion` read from the
+  installed manifest), the design system's short description, the license (MIT, no warranty) with
+  the copyright line, the Autodesk trademark and no-affiliation notice, the repository link
+  (opened in the browser only on click) and "No telemetry is collected." Verified: a search of
+  `src/` for `http`, `WebClient`, `HttpClient`, `WebRequest`, `Invoke-WebRequest`,
+  `Invoke-RestMethod`, `TcpClient`, `System.Net.` and `telemetry` finds only XML namespaces, the
+  module's license URI, the About link and the About sentence.
+- **UI-29. Tokens and derived colors.** One token was added: `font.sizePx.appPageTitle` = 24 (page
+  titles; the design system allows 20 to 28). Derived, not tokens (all in `Theme.cs`): button hover
+  and pressed (blue 12 and 24 percent toward black in light; 14 percent toward white and black in
+  dark), the tone tints (token mixed into the card, 10 percent light, 14 percent dark), the tone
+  text on tints (token 15 percent deeper in light, brighter in dark: the plain tokens on their tints
+  measured 3.86 to 4.27:1), the secondary button outline (border mixed 55 percent toward slate in
+  light, 35 percent toward secondary text in dark, for 3:1).
+- **UI-30. Motion.** The only animation is the indeterminate progress segment (a 33 ms timer). With
+  Windows animations off (`SystemInformation.UIEffectsEnabled` false) it is a row of static marks
+  instead, never a partial fill that would read as a percentage. No transitions.
 
 ## 3. Contrast
 
@@ -196,7 +200,7 @@ large-text allowance is used); focus rings, outlines, checkboxes and the capacit
 | Dark | Table header text on raised | `#CBD5E1` | `#263449` | 8.47 | 4.5 | yes |
 | Dark | Row text on selected row | `#F1F5F9` | `#2D4465` | 9.02 | 4.5 | yes |
 
-Before the fix in decision 19 five pairings failed: the light Routine (4.27), Review (4.25) and
+Before the fix in UI-29 five pairings failed: the light Routine (4.27), Review (4.25) and
 Estimated (3.86) badges, and the dark Restricted (4.18) and Estimated (4.33) badges; the secondary
 button outline was 2.06 (light) and 1.93 (dark). High contrast uses the user's system colors, whose
 contrast the user's theme decides.
@@ -266,7 +270,7 @@ the implementation, not by running it interactively.
 - [x] Visible focus ring on buttons, rows, rail, tables (render: rail and dialog; code: all).
 - [x] Keyboard: Tab order follows the visual order (button bars set TabIndex); rail Up/Down and Alt+1..5; rows Space/Enter/arrows; tables Ctrl+C, Ctrl+A, column click sort (code).
 - [x] Reduced motion: no animation with Windows animations off (code; renders use it).
-- [x] No telemetry (search, decision 18).
+- [x] No telemetry (search, UI-28).
 - [x] Sources 7-bit ASCII (`[^\x00-\x7F]` search of `src/tray`, the script, the tests, the tokens).
 - [x] Build with 0 warnings (TreatWarningsAsErrors); `--self-test` exit 0 with the new parser checks.
 - [x] `tests/UserAction.Tests.ps1`: 29 passed on Windows PowerShell 5.1 and on PowerShell 7.

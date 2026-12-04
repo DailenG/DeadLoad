@@ -5,7 +5,7 @@
 
     .DESCRIPTION
         design/tokens.json is the single source of colors, type, spacing, radius, focus and
-        motion (docs/design/IMPLEMENTATION-PLAN.md decision 7). This script writes:
+        motion (docs/design/IMPLEMENTATION-PLAN.md UI-7). This script writes:
 
           site/assets/css/tokens.css   light values on :root, dark values under
                                        prefers-color-scheme: dark (unless the page forces
