@@ -62,7 +62,7 @@
             <a class="btn btn-primary" href="#install">Get DeadLoad</a>
             <a class="btn btn-secondary" href="https://github.com/DailenG/DeadLoad">View on GitHub</a>
           </div>
-          <p class="note">Version 0.2.0, a preview for administrators: the signed Chocolatey package is on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>. An installer for single PCs comes in 0.3.0.</p>
+          <p class="note">Version 0.2.0, a preview: the signed setup EXE and the Chocolatey package are on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>.</p>
         </div>
 
         <div class="hero-visual">
@@ -311,21 +311,20 @@
         <div class="section-intro">
           <span class="eyebrow">Install</span>
           <h2 id="install-title">Get DeadLoad</h2>
-          <p><strong>DeadLoad 0.2.0 is a preview for administrators.</strong> Download the signed Chocolatey package (<code>deadload.&lt;version&gt;.nupkg</code>) from the latest release on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>, with the diagnostic and the Group Policy templates (<code>DeadLoad-PolicyTemplates-&lt;version&gt;.zip</code>), and install it on a test machine first. Or build the package from source.</p>
+          <p><strong>DeadLoad 0.2.0 is a preview.</strong> Download the signed setup EXE (<code>DeadLoad-&lt;version&gt;-Setup.exe</code>) from the latest release on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a> and install it on a test machine first. The same release has the Chocolatey package, the diagnostic and the Group Policy templates (<code>DeadLoad-PolicyTemplates-&lt;version&gt;.zip</code>).</p>
         </div>
         <div class="grid grid-2">
           <div>
-            <h3>1. Download or build</h3>
-            <p>Put <code>deadload.&lt;version&gt;.nupkg</code> from the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a> in a folder, or build it:</p>
-<pre class="wrap"><code>git clone https://github.com/DailenG/DeadLoad.git
-cd DeadLoad
-pwsh -NoProfile -File build\Build.ps1</code></pre>
-            <p class="note">Building needs PowerShell 7, the .NET SDK pinned in <code>global.json</code> (for the tray) and Chocolatey (to pack). Without signing configured the build is an unsigned development build and says so.</p>
+            <h3>On one PC</h3>
+            <p>Double-click <code>DeadLoad-&lt;version&gt;-Setup.exe</code>. Windows asks for administrator rights; the setup asks whether DeadLoad starts in report-only mode (recommended: it measures and reports, and deletes nothing) or cleans up on its schedule, and adds DeadLoad to Apps and features.</p>
+            <p class="note">Tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8; Windows 10 21H2 or later is meant to work, and verifying it is planned.</p>
           </div>
           <div>
-            <h3>2. Install</h3>
+            <h3>RMM, Intune or scripts</h3>
+<pre class="wrap"><code>DeadLoad-0.2.0-Setup.exe -ReportOnly 1</code></pre>
+            <p>Silent, with an exit code. Or the Chocolatey package from a folder or your own feed:</p>
 <pre class="wrap"><code>choco install deadload --source &lt;folder or feed&gt; -y --params "'/ReportOnly'"</code></pre>
-            <p class="note">Tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8; Windows 10 21H2 or later is meant to work, and verifying it is planned. Full steps: <a href="https://github.com/DailenG/DeadLoad/blob/main/docs/OPERATIONS.md">OPERATIONS.md</a>.</p>
+            <p class="note">Arguments, exit codes, upgrade and uninstall: <a href="https://github.com/DailenG/DeadLoad/blob/main/docs/OPERATIONS.md">OPERATIONS.md</a>. To build from source: <code>pwsh -NoProfile -File build\Build.ps1</code> (PowerShell 7, the .NET SDK pinned in <code>global.json</code>, Chocolatey, and network access on the first build).</p>
           </div>
         </div>
       </div>
