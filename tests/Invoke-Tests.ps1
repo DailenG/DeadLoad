@@ -15,7 +15,9 @@
 [CmdletBinding()]
 param
 (
-    [string[]]$Path = @($PSScriptRoot),
+    # Resolved in the body: Windows PowerShell 5.1 leaves $PSScriptRoot empty in param()
+    # defaults of an advanced script started with -File, so a default here fails to bind.
+    [string[]]$Path,
 
     [ValidateSet('5.1', '7')]
     [string[]]$PowerShellHost = @('5.1', '7'),
@@ -24,6 +26,7 @@ param
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $Path) { $Path = @($PSScriptRoot) }
 $runner = Join-Path $PSScriptRoot 'Invoke-PesterHost.ps1'
 $executables = @{
     '5.1' = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
