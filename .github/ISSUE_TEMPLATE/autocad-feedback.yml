@@ -1,0 +1,69 @@
+name: AutoCAD / Civil 3D feedback
+description: Help DeadLoad support AutoCAD, Civil 3D and other verticals by sharing a share-safe diagnostic.
+title: "[Feedback]: "
+labels: ["feedback", "autocad"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping DeadLoad learn where AutoCAD, Civil 3D and other Autodesk products keep data
+        on real workstations. The diagnostic is read-only, needs no administrator rights and uses no network.
+
+        **How to make the diagnostic zip**
+
+        1. Download the probe: https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1
+           (if DeadLoad is installed, it is already at `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`).
+        2. From the folder holding it, run as your normal user:
+
+           ```
+           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic
+           ```
+
+        3. It writes `DeadLoad-diagnostic-<date>-<time>.zip` to your Desktop and prints its path.
+
+        **Privacy:** the zip is share-safe. It holds no computer, domain or user names, no SIDs or IP addresses
+        and no drawing, model, project or journal file names or project folder names: only tokenized paths,
+        sizes, counts, ages, file-type counts, product names and versions, and settings values. `README.txt`
+        inside the zip lists exactly what is in it. If you prefer not to post it here, email it to whoever
+        deployed DeadLoad instead.
+  - type: checkboxes
+    id: products
+    attributes:
+      label: Products installed
+      description: Select every Autodesk product on the workstation.
+      options:
+        - label: AutoCAD
+        - label: Civil 3D
+        - label: Other AutoCAD verticals (for example Architecture, Mechanical, Electrical, Map 3D, Plant 3D)
+        - label: Revit
+  - type: input
+    id: versions
+    attributes:
+      label: Product versions
+      description: Years or versions, for example "AutoCAD 2025, Civil 3D 2024".
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What did you observe?
+      description: Which folders grow, what you clean by hand today, or what DeadLoad missed or reported.
+    validations:
+      required: true
+  - type: dropdown
+    id: installed
+    attributes:
+      label: Is DeadLoad installed on this workstation?
+      options:
+        - "No"
+        - "Yes"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic zip
+      description: Drag the DeadLoad-diagnostic zip into this box to attach it.
+    validations:
+      required: false

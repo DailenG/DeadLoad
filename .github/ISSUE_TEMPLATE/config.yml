@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: DeadLoad website
+    url: https://daileng.github.io/DeadLoad/
+    about: Features, safety model, install steps and the policy generator.
+  - name: Report a security vulnerability
+    url: https://github.com/DailenG/DeadLoad/security/policy
+    about: Report security issues privately, never in a public issue.

@@ -1,0 +1,54 @@
+# Runs the Pester suite on Windows PowerShell 5.1 and PowerShell 7 (tests\Invoke-Tests.ps1 starts
+# both hosts) and the site tests. Each host has its own module path, so Pester is installed once
+# per host. The packaging tests need neither Chocolatey nor the .NET SDK: they stub choco and
+# build with -SkipTray -StageOnly.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Pester 5.7.1 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+
+      - name: Install Pester 5.7.1 (PowerShell 7)
+        shell: pwsh
+        run: Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Pester on 5.1 and 7
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-Tests.ps1
+          exit $LASTEXITCODE
+
+      - name: Set up Node.js
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Site tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: node --test "tests/site/*.test.mjs"
