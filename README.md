@@ -34,12 +34,12 @@ scheduled tasks, applies log-management style retention (age, count, size, share
 free-space floor and target), treats Revit journals as records, is configured by Group Policy,
 and gives each user a tray app for self-service.
 
-**Status: 0.2.0, a preview for administrators.** The engine, Group Policy templates, scheduler,
-tray app and signed Chocolatey package are built and tested (Pester on Windows PowerShell 5.1 and
+**Status: 0.2.0, a preview.** The engine, Group Policy templates, scheduler, tray app, signed
+setup EXE and Chocolatey package are built and tested (Pester on Windows PowerShell 5.1 and
 PowerShell 7; install, upgrade and uninstall in Windows Sandbox); defaults come from measurements
 on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). Settings change by Group
-Policy or by command. The first build for people installing on their own PC is **0.3.0** (signed
-installer, settings in the window). Plan and progress: [ROADMAP.md](ROADMAP.md).
+Policy or by command; changing them in the DeadLoad window comes in **0.3.0**. Plan and progress:
+[ROADMAP.md](ROADMAP.md).
 
 ## Features
 
@@ -88,15 +88,26 @@ use Civil 3D or AutoCAD, the
 
 ## Install
 
-Download the signed Chocolatey package `deadload.<version>.nupkg` from the latest release on the
-[Releases page](https://github.com/DailenG/DeadLoad/releases), put it in a folder (or your own
-feed) and install it, on a test machine first:
+Download `DeadLoad-<version>-Setup.exe` from the latest release on the
+[Releases page](https://github.com/DailenG/DeadLoad/releases) and double-click it, on a test
+machine first. Windows asks for administrator rights; the setup then asks whether DeadLoad starts
+in **report-only** mode (recommended: it measures and reports, and deletes nothing) or cleans up on
+its schedule, installs, and adds DeadLoad to Apps and features.
+
+For RMM tools, Intune (Win32 app) or scripts, run it silently; it returns an exit code:
+
+```powershell
+.\DeadLoad-0.2.0-Setup.exe -ReportOnly 1
+```
+
+Or use the Chocolatey package `deadload.<version>.nupkg` from the same release, from a folder or
+your own feed:
 
 ```powershell
 choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
 ```
 
-To build the package from source instead:
+To build both from source instead:
 
 ```powershell
 git clone https://github.com/DailenG/DeadLoad.git
@@ -104,15 +115,17 @@ cd DeadLoad
 pwsh -NoProfile -File build\Build.ps1
 ```
 
-The build needs PowerShell 7, the .NET SDK pinned in `global.json` (for the tray) and Chocolatey
-(to pack); without signing configured it is an unsigned development build and says so. DeadLoad
-is tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8; Windows 10 21H2 or
-later is meant to work, and verifying it is planned. Package parameters, upgrade, uninstall and
-monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
+The build needs PowerShell 7, the .NET SDK pinned in `global.json` (for the tray), Chocolatey (to
+pack) and network access on the first build (it downloads the pinned PSAppDeployToolkit and
+ps2exe for the setup EXE); without signing configured it is an unsigned development build and
+says so. DeadLoad is tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8;
+Windows 10 21H2 or later is meant to work, and verifying it is planned. Setup arguments, exit
+codes, package parameters, upgrade, uninstall and monitoring:
+[docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
 [docs/RELEASING.md](docs/RELEASING.md).
 
 To leave report-only later, run `Set-DeadLoadSetting -Name General\ReportOnly -Value 0` in an
-elevated PowerShell (or upgrade with `--params "'/ReportOnly:0'"`). Other settings, the schedule
+elevated PowerShell (or run the setup again with `-ReportOnly 0`). Other settings, the schedule
 and categories change the same way without Group Policy: `Set-DeadLoadSetting`,
 `Enable-DeadLoadCategory`, `Get-DeadLoadCategory` ([docs/OPERATIONS.md](docs/OPERATIONS.md)
 section 11). Group Policy, where used, always wins.
@@ -208,7 +221,8 @@ DeadLoad reuses design and code from [Get-FreeSpace](https://github.com/DailenG/
 ## Legal
 
 Copyright (c) 2026 Dailen Gunter. MIT License: see [LICENSE](LICENSE). DeadLoad is provided "as
-is", without warranty of any kind.
+is", without warranty of any kind. The setup EXE also contains PSAppDeployToolkit (LGPL-3.0) and
+the PS2EXE host (MS-PL), unmodified: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 DeadLoad is not affiliated with, endorsed by or sponsored by Autodesk, Inc. Autodesk, Revit,
 AutoCAD, Civil 3D, Navisworks and DWG TrueView are registered trademarks or trademarks of

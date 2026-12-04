@@ -6,8 +6,12 @@
         Runs as the sandbox's administrator at logon (Start-DeadLoadSandboxTest.ps1 writes the
         .wsb). It installs Chocolatey offline, seeds aged test files and legacy Get-FreeSpace
         leftovers, then installs, runs, tests as a standard user, tests AllSigned, upgrades with
-        the tray running, applies package parameters, uninstalls and purges. Every check is one
-        row in results.json; summary.txt counts them; DONE marks the end.
+        the tray running, applies package parameters, uninstalls and purges. Then the same for
+        the setup EXE (DeadLoad-<version>-Setup.exe), run as a shell or RMM agent would run it:
+        install with -ReportOnly 1, upgrade with the tray running, repair from the installed
+        copy, uninstall through the QuietUninstallString, reinstall and uninstall -PurgeData,
+        and a Chocolatey install upgraded by the setup and then removed by Chocolatey. Every
+        check is one row in results.json; summary.txt counts them; DONE marks the end.
 
         It changes the machine it runs on in every way a real install does, plus a local test
         account and machine execution policy: it refuses to run anywhere but Windows Sandbox.
@@ -422,6 +426,161 @@ Invoke-Step -Step 'Purge' -Body {
     Add-Check -Step 'Purge' -Check 'HKLM\SOFTWARE\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DeadLoad')) -Actual ''
     Add-Check -Step 'Purge' -Check 'policy key still untouched' -Pass (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad') -Actual ''
 }
+
+# --------------------------------------------------------------------------------------------
+# Setup EXE. Started from this (redirected) shell, it chooses the silent mode by itself.
+$setupInstall = Join-Path $InputPath ('DeadLoad-{0}-Setup.exe' -f $InstallVersion)
+$setupUpgrade = Join-Path $InputPath ('DeadLoad-{0}-Setup.exe' -f $UpgradeVersion)
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad'
+$setupCopy = Join-Path $installDir 'setup\DeadLoad-Setup.exe'
+
+function Invoke-Setup
+{
+    param ([string]$Name, [string]$FilePath, [string[]]$Arguments = @())
+    # PSADT writes errors to stderr; under Stop, Windows PowerShell would turn them into a throw.
+    $ErrorActionPreference = 'Continue'
+    $output = & $FilePath @Arguments 2>&1 | Out-String
+    $exit = $LASTEXITCODE
+    Set-Content -LiteralPath (Join-Path $OutputPath ('setup-{0}.log' -f $Name)) -Value $output -Encoding UTF8
+    return [pscustomobject]@{ Exit = $exit; Output = $output }
+}
+
+function Get-ExtractionFolders
+{
+    # Extraction folders and temporary copies left behind; the setup deletes its own.
+    return @(foreach ($root in [IO.Path]::GetTempPath(), (Join-Path $env:SystemRoot 'Temp'))
+        {
+            Get-ChildItem -LiteralPath $root -Directory -Filter 'DeadLoad-Setup-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+        })
+}
+
+function Test-SetupEntry
+{
+    param ([string]$Step, [string]$Version, [string]$Exe)
+    $entry = Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction SilentlyContinue
+    Add-Check -Step $Step -Check 'Apps and features entry HKLM\...\Uninstall\DeadLoad present' -Pass ($null -ne $entry) -Actual ''
+    if (-not $entry) { return }
+    $quoted = '"{0}"' -f $setupCopy
+    $expected = [ordered]@{
+        DisplayName = 'DeadLoad'; DisplayVersion = $Version; Publisher = 'DeadLoad'; InstallLocation = $installDir
+        DisplayIcon = (Join-Path $installDir 'tray\DeadLoadTray.exe'); URLInfoAbout = 'https://github.com/DailenG/DeadLoad'
+        NoModify = '1'; NoRepair = '1'
+        UninstallString = ('{0} -DeploymentType Uninstall -DeployMode Interactive' -f $quoted)
+        QuietUninstallString = ('{0} -DeploymentType Uninstall -DeployMode Silent' -f $quoted)
+    }
+    $wrong = @(foreach ($name in $expected.Keys) { if ([string]$entry.$name -ne $expected[$name]) { '{0}={1}' -f $name, $entry.$name } })
+    Add-Check -Step $Step -Check ('Apps and features values (version {0}, quoted uninstall commands, NoModify, NoRepair)' -f $Version) -Pass ($wrong.Count -eq 0) -Actual ($wrong -join '; ')
+    Add-Check -Step $Step -Check 'EstimatedSize above 0 KB' -Pass ([int]$entry.EstimatedSize -gt 0) -Actual ([string]$entry.EstimatedSize)
+    $wow = Test-Path -LiteralPath 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad'
+    Add-Check -Step $Step -Check 'no entry in the 32-bit registry view' -Pass (-not $wow) -Actual ('WOW6432Node entry {0}' -f $wow)
+    $same = (Test-Path -LiteralPath $setupCopy) -and ((Get-FileHash -LiteralPath $setupCopy).Hash -eq (Get-FileHash -LiteralPath $Exe).Hash)
+    Add-Check -Step $Step -Check 'setup copy in Program Files\DeadLoad\setup is the EXE that ran' -Pass $same -Actual $setupCopy
+}
+
+Invoke-Step -Step 'SetupInstall' -Body {
+    $signature = (Get-AuthenticodeSignature -FilePath $setupInstall).Status
+    Add-Check -Step 'SetupInstall' -Check 'setup EXE has a Valid signature' -Pass ($signature -eq 'Valid') -Actual ([string]$signature)
+    $bad = Invoke-Setup -Name 'bad-argument' -FilePath $setupInstall -Arguments @('-ReportOnly', '2')
+    Add-Check -Step 'SetupInstall' -Check 'an invalid argument exits 87 before installing anything' -Pass ($bad.Exit -eq 87 -and -not (Test-Path -LiteralPath $installDir)) -Actual ('exit {0}' -f $bad.Exit)
+
+    $result = Invoke-Setup -Name 'install' -FilePath $setupInstall -Arguments @('-ReportOnly', '1')
+    Add-Check -Step 'SetupInstall' -Check ('setup {0} -ReportOnly 1 from a shell exits 0' -f $InstallVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    Add-Check -Step 'SetupInstall' -Check 'a shell run chooses -DeployMode Silent' -Pass ($result.Output -match '-DeployMode Silent') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'Running Invoke-AppDeployToolkit' }) -join '')
+    Test-InstalledState -Step 'SetupInstall' -Version $InstallVersion
+    $reportOnly = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).ReportOnly
+    Add-Check -Step 'SetupInstall' -Check 'ReportOnly = 1' -Pass ($reportOnly -eq 1) -Actual ([string]$reportOnly)
+    Test-SetupEntry -Step 'SetupInstall' -Version $InstallVersion -Exe $setupInstall
+    $left = Get-ExtractionFolders
+    Add-Check -Step 'SetupInstall' -Check 'extraction folder deleted' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+    $logs = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'Logs\Software') -File -Filter 'DeadLoad*' -ErrorAction SilentlyContinue)
+    Add-Check -Step 'SetupInstall' -Check 'PSADT log in %SystemRoot%\Logs\Software' -Pass ($logs.Count -gt 0) -Actual (($logs | ForEach-Object { $_.Name }) -join ', ')
+    $run = Invoke-OnDemand -Step 'SetupInstall'
+    Add-Check -Step 'SetupInstall' -Check 'OnDemand runs report-only with the installed version' -Pass ($run.Info.LastTaskResult -eq 0 -and $run.Last.Version -eq $InstallVersion -and $run.Last.ReportOnly -eq $true) -Actual ('LastTaskResult {0}; Version {1}; ReportOnly {2}; Result {3}' -f $run.Info.LastTaskResult, $run.Last.Version, $run.Last.ReportOnly, $run.Last.Result)
+}
+
+Invoke-Step -Step 'SetupUpgrade' -Body {
+    $tray = Join-Path $installDir 'tray\DeadLoadTray.exe'
+    Start-Process -FilePath $tray -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir
+    Start-Sleep -Seconds 8
+    $before = @(Get-Process -Name 'DeadLoadTray' -ErrorAction SilentlyContinue)
+    Add-Check -Step 'SetupUpgrade' -Check 'tray running as the standard user before upgrade' -Pass ($before.Count -eq 1) -Actual ('{0} process(es)' -f $before.Count)
+
+    $result = Invoke-Setup -Name 'upgrade' -FilePath $setupUpgrade
+    Add-Check -Step 'SetupUpgrade' -Check ('setup {0} (no arguments) exits 0' -f $UpgradeVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $after = @(Get-Process -Name 'DeadLoadTray' -ErrorAction SilentlyContinue)
+    $samePid = $before.Count -eq 1 -and $after.Count -eq 1 -and $before[0].Id -eq $after[0].Id
+    Add-Check -Step 'SetupUpgrade' -Check 'silent run does not stop the running tray' -Pass $samePid -Actual ('before {0}; after {1}' -f (($before | ForEach-Object { $_.Id }) -join ','), (($after | ForEach-Object { $_.Id }) -join ','))
+    Test-InstalledState -Step 'SetupUpgrade' -Version $UpgradeVersion -TrayRunning $true
+    $reportOnly = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).ReportOnly
+    Add-Check -Step 'SetupUpgrade' -Check 'local ReportOnly left alone without -ReportOnly' -Pass ($reportOnly -eq 1) -Actual ([string]$reportOnly)
+    Test-SetupEntry -Step 'SetupUpgrade' -Version $UpgradeVersion -Exe $setupUpgrade
+    foreach ($process in $after) { Stop-Process -Id $process.Id -Force }
+
+    # Repair from the installed copy: it must relaunch from a temporary copy, since it cannot
+    # replace itself, and leave the identical copy in place.
+    $repair = Invoke-Setup -Name 'repair' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Repair')
+    Add-Check -Step 'SetupUpgrade' -Check 'Repair from the installed copy exits 0 through a temporary copy' -Pass ($repair.Exit -eq 0 -and $repair.Output -match 'temporary copy') -Actual ('exit {0}' -f $repair.Exit)
+    Test-SetupEntry -Step 'SetupUpgrade' -Version $UpgradeVersion -Exe $setupUpgrade
+    $left = Get-ExtractionFolders
+    Add-Check -Step 'SetupUpgrade' -Check 'extraction folders and temporary copy deleted' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+}
+
+Invoke-Step -Step 'SetupQuietUninstall' -Body {
+    $quiet = [string](Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction Stop).QuietUninstallString
+    $log = Join-Path $OutputPath 'setup-quiet-uninstall.log'
+    # As an RMM tool runs it: the registry string through cmd.exe.
+    $process = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c "{0}"' -f $quiet) -RedirectStandardOutput $log -NoNewWindow -Wait -PassThru
+    $output = Get-Content -LiteralPath $log -Raw
+    Add-Check -Step 'SetupQuietUninstall' -Check 'QuietUninstallString exits 0 through a temporary copy' -Pass ($process.ExitCode -eq 0 -and $output -match 'temporary copy') -Actual ('exit {0}; {1}' -f $process.ExitCode, $quiet)
+    $pending = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ -match 'DeadLoad-Setup-[0-9a-f]{32}\.dlold' })
+    Add-Check -Step 'SetupQuietUninstall' -Check 'the running setup copy is moved aside and queued for deletion at restart' -Pass ($pending.Count -ge 1) -Actual ($pending -join ', ')
+    Add-Check -Step 'SetupQuietUninstall' -Check 'Apps and features entry removed' -Pass (-not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
+    Add-Check -Step 'SetupQuietUninstall' -Check 'tasks removed' -Pass ($tasks.Count -eq 0) -Actual ('{0} task(s)' -f $tasks.Count)
+    $remaining = @()
+    if (Test-Path -LiteralPath $installDir) { $remaining = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force | ForEach-Object { $_.FullName }) }
+    Add-Check -Step 'SetupQuietUninstall' -Check 'Program Files\DeadLoad removed, the running setup copy included' -Pass (-not (Test-Path -LiteralPath $installDir)) -Actual ($remaining -join ', ')
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'SetupQuietUninstall' -Check 'Run value absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    $source = [Diagnostics.EventLog]::SourceExists('DeadLoad')
+    Add-Check -Step 'SetupQuietUninstall' -Check 'event source removed' -Pass (-not $source) -Actual $source
+    Add-Check -Step 'SetupQuietUninstall' -Check 'ProgramData\DeadLoad kept' -Pass (Test-Path -LiteralPath (Join-Path $dataDir 'last-run.json')) -Actual ''
+    $key = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue
+    $kept = $null -ne $key -and $null -eq $key.Version -and $null -eq $key.InstallPath -and $key.ReportOnly -eq 1
+    Add-Check -Step 'SetupQuietUninstall' -Check 'Version and InstallPath removed, local ReportOnly kept' -Pass $kept -Actual $(if ($key) { 'Version {0}; InstallPath {1}; ReportOnly {2}' -f $key.Version, $key.InstallPath, $key.ReportOnly } else { 'key absent' })
+    $left = Get-ExtractionFolders
+    Add-Check -Step 'SetupQuietUninstall' -Check 'extraction folders and temporary copy deleted' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+}
+
+Invoke-Step -Step 'SetupPurge' -Body {
+    $install = Invoke-Setup -Name 'reinstall' -FilePath $setupUpgrade -Arguments @('-ReportOnly', '0')
+    Add-Check -Step 'SetupPurge' -Check 'reinstall with -ReportOnly 0 exits 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
+    $names = @((Get-Item -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).GetValueNames())
+    Add-Check -Step 'SetupPurge' -Check '-ReportOnly 0 removed the local ReportOnly value' -Pass ($names -notcontains 'ReportOnly') -Actual ($names -join ',')
+    $result = Invoke-Setup -Name 'purge' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Uninstall', '-PurgeData')
+    Add-Check -Step 'SetupPurge' -Check 'installed copy -DeploymentType Uninstall -PurgeData exits 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    Add-Check -Step 'SetupPurge' -Check 'ProgramData\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $dataDir)) -Actual ''
+    Add-Check -Step 'SetupPurge' -Check 'HKLM\SOFTWARE\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DeadLoad')) -Actual ''
+    Add-Check -Step 'SetupPurge' -Check 'Program Files\DeadLoad and the Apps and features entry removed' -Pass (-not (Test-Path -LiteralPath $installDir) -and -not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    Add-Check -Step 'SetupPurge' -Check 'policy key still untouched' -Pass (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad') -Actual ''
+}
+
+Invoke-Step -Step 'Coexist' -Body {
+    $chocoInstall = Invoke-Choco -Name 'coexist-install' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $InstallVersion, '-y', '--no-progress')
+    Add-Check -Step 'Coexist' -Check ('choco install {0} exit 0' -f $InstallVersion) -Pass ($chocoInstall.Exit -eq 0) -Actual ('exit {0}' -f $chocoInstall.Exit)
+    Add-Check -Step 'Coexist' -Check 'Chocolatey writes no Apps and features entry' -Pass (-not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    $setup = Invoke-Setup -Name 'coexist-setup' -FilePath $setupUpgrade
+    Add-Check -Step 'Coexist' -Check ('setup {0} over the Chocolatey install exits 0' -f $UpgradeVersion) -Pass ($setup.Exit -eq 0) -Actual ('exit {0}' -f $setup.Exit)
+    Test-InstalledState -Step 'Coexist' -Version $UpgradeVersion
+    Test-SetupEntry -Step 'Coexist' -Version $UpgradeVersion -Exe $setupUpgrade
+    $remove = Invoke-Choco -Name 'coexist-uninstall' -Arguments @('uninstall', 'deadload', '-y', '--no-progress')
+    Add-Check -Step 'Coexist' -Check 'choco uninstall exit 0' -Pass ($remove.Exit -eq 0) -Actual ('exit {0}' -f $remove.Exit)
+    Add-Check -Step 'Coexist' -Check 'choco uninstall also removes the setup''s entry and copy' -Pass (-not (Test-Path -LiteralPath $uninstallKey) -and -not (Test-Path -LiteralPath $installDir)) -Actual ''
+}
+
+$psadtLogs = Join-Path $OutputPath 'psadt-logs'
+New-Item -ItemType Directory -Path $psadtLogs -Force | Out-Null
+Copy-Item -Path (Join-Path $env:SystemRoot 'Logs\Software\DeadLoad*') -Destination $psadtLogs -ErrorAction SilentlyContinue
 
 Copy-Item -LiteralPath (Join-Path $env:ProgramData 'chocolatey\logs\chocolatey.log') -Destination $OutputPath -ErrorAction SilentlyContinue
 $script:checks | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputPath 'results.json') -Encoding UTF8

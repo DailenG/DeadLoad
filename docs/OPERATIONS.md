@@ -14,23 +14,46 @@ pwsh -NoProfile -File build\Build.ps1 [-Configuration Release] [-OutputPath out]
 | Tray | `dotnet build src\tray\DeadLoadTray.csproj -c <Configuration>` into `out\tray`. Missing project or SDK fails the build unless `-SkipTray`. |
 | Policy | `build\New-DeadLoadAdmx.ps1` writes the templates straight into the stage (the committed `policy\` copy is used only when the generator is absent). |
 | Stage | `out\stage\engine\DeadLoad\`, `engine\Start-DeadLoad.ps1`, `engine\Invoke-DeadLoadUserAction.ps1`, `tray\DeadLoadTray.exe` (+ `.config`, any `.dll`), `policy\`, `tools\Measure-AutodeskFootprint.ps1`. An entry script that does not exist yet is a warning and is named in the summary. `-StageOnly` stops here. |
-| Pack copy | `out\pack` = the nuspec, `packaging\chocolatey\tools\` and the stage as `tools\payload\`. A `<name>.exe.ignore` marker is written beside every exe so Chocolatey does not put the tray on PATH. The repository is never modified. |
+| Pack copy | `out\pack` = the nuspec, `packaging\chocolatey\tools\`, `packaging\shared\DeadLoad.Install.psm1` and the stage as `tools\payload\`. A `<name>.exe.ignore` marker is written beside every exe so Chocolatey does not put the tray on PATH. The repository is never modified. |
 | Sign | Every `.ps1`, `.psm1`, `.psd1`, `.exe` and `.dll` under `out\pack\tools` (payload and Chocolatey scripts) is signed, then verified twice; see section 8. |
 | Pack | `choco pack` into `out\` when `choco` is on PATH. |
+| Setup | `build\DeadLoadSetup.psm1` stages the PSAppDeployToolkit package (`packaging\setup`, the pinned toolkit, the signed payload and install module), zips it into the wrapper `packaging\setup\DeadLoad-Setup.ps1`, compiles `out\DeadLoad-<version>-Setup.exe` with ps2exe, signs and verifies it, and checks its version resource, `requireAdministrator` manifest and x64 image. Pins (toolkit and ps2exe versions and sha256) are in `build\setup.lock.psd1`; both are downloaded into `build\cache` (or `DEADLOAD_BUILD_CACHE`) on the first build, which needs the network. |
 
 The nuspec version must equal `ModuleVersion` in `src\engine\DeadLoad\DeadLoad.psd1`; the build
 refuses a mismatch (bump both together). The build ends with a summary line (version, signed
-yes/no, file count, package path) and returns the same facts as an object.
+yes/no, file count, package path) and returns the same facts as an object, including `Setup`, the
+setup EXE path.
 
 ## 2. Install
 
-```powershell
-choco install deadload --source <folder or feed> -y [--params "'/NoTray /ReportOnly'"]
-```
+Two packages run the same install steps (`packaging\shared\DeadLoad.Install.psm1`):
 
-Chocolatey runs `tools\chocolateyInstall.ps1` elevated under Windows PowerShell 5.1 (64-bit; a
-32-bit host is refused because it would write the wrong registry view and Program Files). In
-order, every step idempotent:
+- **Setup EXE** (`DeadLoad-<version>-Setup.exe`, from the Releases page). Double-clicked: Windows
+  asks for administrator rights, then the setup closes the DeadLoad tray if it runs (60-second
+  countdown), asks how DeadLoad should start ("Report only (recommended)" or "Clean up on
+  schedule"; a closed or timed-out dialog means report-only), installs, starts the tray again and
+  says which mode is set. Run from a shell, a script, an RMM agent or as SYSTEM it is silent and
+  returns an exit code (section 3):
+
+  ```powershell
+  .\DeadLoad-0.2.0-Setup.exe -ReportOnly 1
+  ```
+
+  It also adds DeadLoad to Apps and features and keeps a copy of itself in
+  `%ProgramFiles%\DeadLoad\setup` for uninstall and repair. Log:
+  `%SystemRoot%\Logs\Software\DeadLoad_<version>_PSAppDeployToolkit_<Install|Repair|Uninstall>.log`.
+- **Chocolatey package**:
+
+  ```powershell
+  choco install deadload --source <folder or feed> -y [--params "'/NoTray /ReportOnly'"]
+  ```
+
+  Chocolatey keeps its own record, so this path adds no Apps and features entry (it updates an
+  existing one). The setup EXE over a Chocolatey install upgrades it in place; any uninstall, either
+  way, removes the entry.
+
+Both run elevated under Windows PowerShell 5.1 (64-bit; a 32-bit host is refused because it would
+write the wrong registry view and Program Files). In order, every step idempotent:
 
 1. Legacy retirement (FR-23): if the Get-FreeSpace MSI `{DCD33BCE-C996-4E9B-9044-B77CCCB33EAD}`
    has an uninstall entry (64-bit or WOW6432Node view), `msiexec.exe /x {GUID} /qn /norestart`
@@ -68,42 +91,68 @@ order, every step idempotent:
 
 No step restarts the machine or interrupts a signed-in user.
 
-## 3. Package parameters
+## 3. Parameters and exit codes
 
-| Parameter | Install / upgrade | Uninstall |
-|---|---|---|
-| `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
-| `/ReportOnly` | Sets local `ReportOnly` = 1: scan, plan and report, delete nothing. `/ReportOnly:0` (or `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is. | - |
-| `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
-| `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad` and the whole `HKLM\SOFTWARE\DeadLoad` key. |
+| Setup EXE | Chocolatey | Install / upgrade | Uninstall |
+|---|---|---|---|
+| `-NoTray` | `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
+| `-ReportOnly 1` / `-ReportOnly 0` | `/ReportOnly` / `/ReportOnly:0` | 1 sets local `ReportOnly` = 1: scan, plan and report, delete nothing. 0 (Chocolatey also `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is; an interactive setup install asks instead. | - |
+| `-InstallAdmxLocally` | `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
+| `-PurgeData` | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad` and the whole `HKLM\SOFTWARE\DeadLoad` key. |
 
-An unknown parameter is a warning, not a failure; a parameter with an unreadable value
-(`/ReportOnly:maybe`) fails the run. Parameters are not remembered between runs: pass them again
-on every upgrade (or use `choco feature enable -n useRememberedArgumentsForUpgrades`).
+The setup EXE also takes `-DeploymentType Install|Uninstall|Repair` (default Install; Repair
+reinstalls the same version and never asks the report-only question) and
+`-DeployMode Auto|Interactive|NonInteractive|Silent`. Without `-DeployMode` it is silent when run
+as SYSTEM, with redirected input or output, or from an existing console, and interactive when
+double-clicked. PSAppDeployToolkit's `-SuppressRebootPassThru`, `-TerminalServerMode` and
+`-DisableLogging` pass through.
+
+| Setup exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 3010 | Success; a restart is required |
+| 1602 | The user deferred or cancelled |
+| 1618 | A dialog timed out |
+| 60001 | Deployment failed (see the log) |
+| 60008 | The toolkit or the package failed to load |
+| 87 | Unknown or invalid argument (checked before anything is extracted) |
+| 69001 | The setup could not create its protected folder or extract its package |
+
+Chocolatey: an unknown parameter is a warning, not a failure; a parameter with an unreadable value
+(`/ReportOnly:maybe`) fails the run. Parameters are not remembered between runs: pass them again on
+every upgrade (or use `choco feature enable -n useRememberedArgumentsForUpgrades`).
 
 ## 4. Upgrade
+
+Run the newer setup EXE (interactively or silently, as in section 2), or:
 
 ```powershell
 choco upgrade deadload --source <folder or feed> -y [--params "'/NoTray'"]
 ```
 
-The same install script runs again: the payload is swapped in, the ACL and registry values
+The same install steps run again: the payload is swapped in, the ACL and registry values
 re-applied and the tasks replaced from the effective schedule. Reports, logs and local settings
-are kept.
+(report-only included, unless `-ReportOnly` is passed) are kept. A silent upgrade never stops a
+running tray; an interactive one closes it and starts it again.
 
 ## 5. Uninstall
 
+Apps and features > DeadLoad > Uninstall, or silently:
+
 ```powershell
+& "$env:ProgramFiles\DeadLoad\setup\DeadLoad-Setup.exe" -DeploymentType Uninstall -DeployMode Silent [-PurgeData]
 choco uninstall deadload -y [--params "'/PurgeData'"]
 ```
 
 Removes the three tasks and the `\DeadLoad\` task folder (through the installed module), the
-tray Run value, the event source and `%ProgramFiles%\DeadLoad`. `HKLM\SOFTWARE\DeadLoad` loses
-`Version` and `InstallPath`; the key goes only when nothing else is in it, or with `/PurgeData`.
-`%ProgramData%\DeadLoad` (reports and logs) is kept unless `/PurgeData`.
+tray Run value, the event source, the Apps and features entry and `%ProgramFiles%\DeadLoad`.
+`HKLM\SOFTWARE\DeadLoad` loses `Version` and `InstallPath`; the key goes only when nothing else is
+in it, or with purge. `%ProgramData%\DeadLoad` (reports and logs) is kept unless purge.
 `HKLM\SOFTWARE\Policies\DeadLoad` belongs to Group Policy and is never touched. If a user still
 has the tray running, its folder cannot be fully removed; the uninstall warns and the leftover can
-be deleted after the user signs out.
+be deleted after the user signs out. The installed setup copy cannot delete itself while it runs:
+it restarts from a protected temporary copy, and the original is moved aside and deleted at the
+next restart.
 
 ## 6. Group Policy templates
 
@@ -205,12 +254,16 @@ pass; unsigned builds are fine for the earlier ones. Record results in the pilot
 
 **Automated in Windows Sandbox**: `pwsh -File tests\Sandbox\Start-DeadLoadSandboxTest.ps1
 -LegacyMsi <path to get-freespace.msi 1.3.5.0>` (after `build\Build.ps1`) builds an upgrade
-package one patch above HEAD, opens Windows Sandbox (close any open sandbox first: a second
-launch reconnects to it and never runs the new one) and runs steps 2 to 10 there: the legacy
-MSI goes in through a Chocolatey package as deployments commonly did, then DeadLoad, with a
-throwaway standard user. Without `-LegacyMsi` step 2 uses a stand-in folder. Results land in
-`out\sandbox\<stamp>\out\summary.txt` and `results.json`. Not covered there: the tray's icon,
-menu and notifications, and opening the templates in `gpedit.msc`. Those stay manual.
+package and setup EXE one patch above the current version from a copy of the working tree, opens
+Windows Sandbox (close any open sandbox first: a second launch reconnects to it and never runs the
+new one) and runs steps 2 to 10 there: the legacy MSI goes in through a Chocolatey package as
+deployments commonly did, then DeadLoad, with a throwaway standard user. It then covers the setup
+EXE: silent install with `-ReportOnly 1`, upgrade with the tray running, repair, uninstall through
+the Apps and features quiet command, reinstall with `-ReportOnly 0` and purge, and a Chocolatey
+install upgraded by the setup. Without `-LegacyMsi` step 2 uses a stand-in folder. Results land in
+`out\sandbox\<stamp>\out\summary.txt` and `results.json`. Not covered there: the setup's dialogs,
+the tray's icon, menu and notifications, and opening the templates in `gpedit.msc`. Those stay
+manual.
 
 1. **Snapshot** the clean VM. Copy `out\deadload.<version>.nupkg` to a local folder.
 2. **Legacy**: install the Get-FreeSpace 1.3.5.0 MSI, confirm its uninstall entry, folder and

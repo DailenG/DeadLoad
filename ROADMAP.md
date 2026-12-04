@@ -20,11 +20,16 @@ RELEASING.md: SemVer, one version source, no prerelease suffixes, a released ver
 
 Tracked in [milestone 0.2.0](https://github.com/DailenG/DeadLoad/milestone/1).
 
-The first identifiable, signed, upgradeable release, for admins and Chocolatey testers.
+The first identifiable, signed, upgradeable release, for admins, Chocolatey users and early
+standalone testers.
 
+- Signed setup EXE (`DeadLoad-<version>-Setup.exe`, PSAppDeployToolkit inside): double-click to
+  install with prompts (report-only pre-selected), or run silently from an RMM, Intune or a script;
+  Apps and features entry; the Chocolatey package runs the same install code.
 - One version source (`ModuleVersion`); everything else derived and tested.
 - Release pipeline: tag `vX.Y.Z` builds, signs (Azure Trusted Signing) and drafts a GitHub Release
-  with the Chocolatey package, the policy templates zip, the signed diagnostic probe and checksums.
+  with the setup EXE, the Chocolatey package, the policy templates zip, the signed diagnostic probe
+  and checksums.
 - Engine safety: privileged file operations by handle (no junction swap between check and act),
   journal archives replaced atomically, one engine run at a time.
 - Settings without regedit: `Set-DeadLoadSetting`, `Reset-DeadLoadSetting`,
@@ -32,18 +37,17 @@ The first identifiable, signed, upgradeable release, for admins and Chocolatey t
 - MIT license; docs that describe only what ships; the website publishes on release.
 
 Exit: signed `v0.2.0` assets with valid timestamped signatures; junction-swap, interrupted-archive and
-concurrent-run tests pass on Windows PowerShell 5.1 and PowerShell 7; Chocolatey sandbox acceptance
-re-run on the signed package.
+concurrent-run tests pass on Windows PowerShell 5.1 and PowerShell 7; sandbox acceptance of the setup
+EXE and the Chocolatey package re-run on the signed release.
 
 ## Next: 0.3.0 "Installable preview"
 
 Tracked in [milestone 0.3.0](https://github.com/DailenG/DeadLoad/milestone/2).
 
-The first build a standalone user can be sent: one link, double-click, change settings in the window.
+The build a standalone user can be sent with nothing else: one link, double-click, change settings in
+the window.
 
-- Signed per-machine MSI (WiX): Apps and features entry, Start menu "DeadLoad" and "DeadLoad
-  diagnostic", silent properties `NOTRAY`, `REPORTONLY`, `INSTALLADMXLOCALLY`, `PURGEDATA`; upgrades
-  close and restart the tray (no reboot); the Chocolatey package wraps the MSI.
+- Start menu "DeadLoad" and "DeadLoad diagnostic"; winget manifest for the setup EXE.
 - Settings editor in the DeadLoad window (one administrator prompt, values set by Group Policy shown
   locked): mode, schedule, which categories (AutoCAD categories including MOVEBAK can be turned on
   here), disk pressure, notifications.
@@ -73,7 +77,7 @@ Deploy, monitor and support DeadLoad on many PCs; collect outside installs.
 
 Tracked in [milestone 1.0.0](https://github.com/DailenG/DeadLoad/milestone/4).
 
-Stable public contracts (cmdlets, setting names, category ids, events, report fields, MSI properties).
+Stable public contracts (cmdlets, setting names, category ids, events, report fields, setup EXE arguments).
 
 Exit: at least 5 outside standalone installs from the preview; zero safety bugs (data loss,
 privilege, protected-path deletion) in the last 4 weeks; no open P0 or P1 issue; tested Windows and

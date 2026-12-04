@@ -45,9 +45,9 @@ organization's own configuration, never in this repository.
    change the local configuration through a supported command and the DeadLoad window; policy
    always wins.
 6. A per-user tray app for self-service, with no admin rights.
-7. Distributed as one signed per-machine MSI that every channel consumes (download, winget, Intune,
-   RMM, Group Policy software installation, a Chocolatey package wrapping it); all code
-   Authenticode-signed and timestamped.
+7. Distributed as one signed setup EXE that a user double-clicks and every channel runs silently
+   (download, winget, Intune, RMM, scripts), plus a Chocolatey package running the same install
+   code; all code Authenticode-signed and timestamped.
 
 ## 4. Non-goals
 
@@ -122,7 +122,7 @@ organization's own configuration, never in this repository.
 
 | ID | Requirement |
 |---|---|
-| FR-21 | One signed per-machine MSI: Apps and features entry, Start menu entries, silent properties `NOTRAY`, `REPORTONLY` (1 on, 0 off), `INSTALLADMXLOCALLY`, `PURGEDATA`, standard exit codes, upgrades without a reboot; a Chocolatey package wraps it (ARCHITECTURE D29). Until the MSI ships (0.3.0), the Chocolatey package provides install, upgrade, uninstall and the same parameters. |
+| FR-21 | One signed setup EXE: double-click with prompts or silent with exit codes, Apps and features entry, arguments `-ReportOnly 1\|0`, `-NoTray`, `-InstallAdmxLocally`, `-PurgeData`, upgrades without a reboot; a Chocolatey package provides the same install, upgrade, uninstall and parameters (ARCHITECTURE D29). |
 | FR-25 | Every release is identified by one version (ARCHITECTURE D31), built from a tagged commit, signed, and published on GitHub Releases with checksums. |
 | FR-26 | A share-safe diagnostic that a user without DeadLoad can run by double-click, and installed users from the Start menu and the tray. |
 | FR-22 | All scripts, modules, data files and binaries Authenticode-signed. |

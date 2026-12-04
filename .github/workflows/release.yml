@@ -1,8 +1,8 @@
 # Release (decision 3, docs/RELEASING.md): on a version tag v<ModuleVersion>, re-runs the test gate,
-# builds the Chocolatey package with build\Build.ps1 -Release (clean tree, tag match, commit stamp,
-# signing through the owner's code-signing kit when configured, SHA256SUMS.txt) and creates a DRAFT
-# GitHub Release with the assets. The owner reviews and publishes the draft; publishing it also
-# republishes the website (pages.yml).
+# builds the setup EXE and the Chocolatey package with build\Build.ps1 -Release (clean tree, tag
+# match, commit stamp, signing through the owner's code-signing kit when configured, SHA256SUMS.txt)
+# and creates a DRAFT GitHub Release with the assets. The owner reviews and publishes the draft;
+# publishing it also republishes the website (pages.yml).
 #
 # Configuration lives on the `release` environment (Settings > Environments > release; limited to
 # v* tags, required reviewer: the owner), all optional: without it the build is UNSIGNED, says so
@@ -44,18 +44,27 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - name: Build.ps1 -NoSign (full package, nothing published)
+      # ps2exe compiles the setup EXE, at the version pinned in build/setup.lock.psd1 (Build.ps1 also
+      # checks its sha256). The build downloads the pinned PSAppDeployToolkit itself.
+      - name: Install ps2exe (pinned)
+        shell: pwsh
+        run: |
+          $lock = Import-PowerShellDataFile -Path build/setup.lock.psd1
+          Install-Module -Name ps2exe -RequiredVersion $lock.Ps2exe.Version -Repository PSGallery -Scope CurrentUser -Force
+      - name: Build.ps1 -NoSign (full build, nothing published)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $result = & ./build/Build.ps1 -NoSign
           $result | Format-List
           if (-not $result.Package -or -not (Test-Path -LiteralPath ([string]$result.Package))) { throw 'No package was produced.' }
+          if (-not $result.Setup -or -not (Test-Path -LiteralPath ([string]$result.Setup))) { throw 'No setup EXE was produced.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-run
           path: |
             out/*.nupkg
+            out/DeadLoad-*-Setup.exe
             out/stage/
           if-no-files-found: error
 
@@ -127,6 +136,14 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+
+      # ps2exe compiles the setup EXE, at the version pinned in build/setup.lock.psd1 (Build.ps1 also
+      # checks its sha256). The build downloads the pinned PSAppDeployToolkit itself.
+      - name: Install ps2exe (pinned)
+        shell: pwsh
+        run: |
+          $lock = Import-PowerShellDataFile -Path build/setup.lock.psd1
+          Install-Module -Name ps2exe -RequiredVersion $lock.Ps2exe.Version -Repository PSGallery -Scope CurrentUser -Force
 
       # Outside the workspace so Build.ps1 -Release sees a clean tree.
       - name: Code-signing kit

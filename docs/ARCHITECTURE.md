@@ -63,7 +63,7 @@ is superseded by a new row. Dates are when the status was set.
 | D26 | `analysis.json` and `last-cleanup.json` hold the user's own full paths (the review must show them) and live only in the user's own `%LOCALAPPDATA%\DeadLoad`. The per-item plan (`Invoke-DeadLoad -IncludePlan`) is added to the returned summary only after the run report and events are written, so `runs\<runId>.json`, `last-user-action.json` and the event log keep the profile aliases (section 10). | Accepted (design slice 3, 2026-11-04) | Reports that may be collected centrally never carry user names; the user's own review file is theirs. |
 | D27 | `autocad.movebak`: AutoCAD drawing backups (`*.bak`) in the folder the MOVEBAK command sends them to, deleted when not modified for 30 days. **Off** by default, **Restricted**, not process-guarded, no pressure rule. Only `*.bak` directly in each folder (not recursive); `*.bak` is lifted from the protected patterns in this category and nowhere else, every other protection (protected paths such as Documents, Desktop and OneDrive, reparse checks, the re-checking delete primitive) applies. Folders come from two sources: the category's `Folders` setting (semicolon-separated `{Token}\...` templates or local fixed-drive paths; network paths, wildcards and `..` rejected with 3002), and, with `ReadUserSetting` (default 1), each signed-in user's `AcetMoveBak` value (`HKU\<SID>\Software\Autodesk\AutoCAD\R<n>\<product>\FixedProfile\General`, expanded against that user's profile). A folder from `AcetMoveBak` is used only when it lies inside that user's own profile (skip reason `OutsideProfile` otherwise). Folders read from a loaded hive are remembered per SID in `%ProgramData%\DeadLoad\state\movebak.json` (as `{UserProfile}\...` templates) and used while the user is signed out; a hive is never loaded. A folder named for every profile is one group. | Accepted (owner, 2026-12-04) | Requested for a deployment that uses MOVEBAK to keep backups out of OneDrive-synchronized folders, where they piled up. A backup is the previous saved version of a drawing (recovery data), hence off and Restricted. `AcetMoveBak` is user-writable, so trusting it outside the profile would let a standard user point a SYSTEM deletion of `*.bak` at another user's or a shared folder; an administrator lists such folders instead. Not guarded: the selected files are unchanged for 30 days, AutoCAD only replaces a backup when its drawing is saved, and the delete primitive skips anything changed or locked at action time, while a guard would exempt users who never close AutoCAD. Remembered folders cover the many weekly runs that start after a reboot with nobody signed in. |
 | D28 | Local settings writer. An administrator of the machine changes any catalog setting in the local layer (`HKLM\SOFTWARE\DeadLoad`) with `Set-DeadLoadSetting` / `Reset-DeadLoadSetting` (and `Enable-/Disable-DeadLoadCategory`), and the common settings from the DeadLoad window after one elevation prompt. Values validated by the same catalog as policy; a value policy sets is shown locked and the writer warns. Schedule writes re-apply the task triggers at once; every change logs event 1004. The window may turn on the AutoCAD categories (MOVEBAK included) with a confirmation quoting the description; `revit.collabcache` and `revit.oldversions` stay cmdlet or policy only. Supersedes the "policy only" reading of D15; D15's re-apply at the end of a run stays as drift repair. | Accepted (2026-12-04) | Standalone and small-office machines have no Group Policy; regedit is not a product. Policy still wins, so managed fleets are unaffected. |
-| D29 | Primary package: one signed per-machine x64 MSI (WiX), a major upgrade every release, silent properties `NOTRAY`, `REPORTONLY` (1 on, 0 off), `INSTALLADMXLOCALLY`, `PURGEDATA`. Every channel consumes it; the Chocolatey package wraps it. Interactive installs pre-check report-only during 0.x; silent installs run live unless `REPORTONLY=1`. Upgrades close and restart the tray through Restart Manager. | Accepted (2026-12-04) | Standalone users have no Chocolatey; Intune, winget, RMM and Group Policy software installation all take an MSI. MSIX cannot write HKLM, register an event source or create SYSTEM tasks. |
+| D29 | Primary package: one signed setup EXE, `DeadLoad-<version>-Setup.exe`. It is a PSAppDeployToolkit (PSADT) 4.1.8 package that runs DeadLoad's own install module, compiled with ps2exe into a single console x64 EXE that requires administrator rights; PSADT is pinned by sha256, fetched at build time and shipped unmodified. Double-click: UAC, then PSADT dialogs (close the tray, report-only pre-selected during 0.x, restart the tray). SYSTEM, an RMM agent or a shell: silent, with PSADT's exit code. Arguments `-DeploymentType Install\|Uninstall\|Repair`, `-DeployMode`, `-ReportOnly 1\|0`, `-NoTray`, `-InstallAdmxLocally`, `-PurgeData`; silent installs run live unless `-ReportOnly 1`. The setup writes the Apps and features entry and keeps a copy of itself for uninstall. The Chocolatey package runs the same install module. | Accepted (2026-12-04), revised the same day: was a WiX MSI | One file a standalone user double-clicks and an RMM, Intune (Win32 app), winget or script runs silently, using the install code the Windows Sandbox acceptance already proves instead of a second implementation in MSI custom actions; PSADT supplies the close-apps, prompt and logging behavior administrators know. Group Policy software installation needs an MSI and is not covered. MSIX cannot write HKLM, register an event source or create SYSTEM tasks. |
 | D30 | Per-user notification preference in `HKCU\SOFTWARE\DeadLoad\Tray`, below both policies, read by the tray only; the engine never reads HKCU (SR-8 unchanged). | Accepted (2026-12-04) | A user can silence notifications without exiting the tray; nothing a user writes reaches a SYSTEM decision. |
 | D31 | Versioning and compatibility: SemVer, `ModuleVersion` the only hand-edited version, everything else derived or tested; public API, bump rules, schema rules and the release checklist in docs/RELEASING.md. No prerelease suffixes; a released version is never rebuilt. | Accepted (2026-12-04) | One 0.1.0 named two different signed builds; nothing tied a package to its code. |
 | D32 | Privileged file operations in user-writable trees act on handles, not paths: the parent chain is held open against replacement and checked for reparse points by handle, and the delete or write goes through that handle after its final path is verified under the group root. Any failed check is a skip, never an action. | Accepted (2026-12-04) | A standard user can start a SYSTEM run (OnDemand) and could swap a folder for a junction between a path check and a path-based action. |
@@ -86,7 +86,10 @@ DeadLoad/
   src/tray/   DeadLoadTray.csproj, *.cs
   policy/     DeadLoad.admx, en-US/DeadLoad.adml (generated from the settings catalog)
   packaging/chocolatey/ deadload.nuspec, tools/chocolateyInstall.ps1, chocolateyUninstall.ps1, tasks/*.xml
-  build/      Build.ps1 (tray build, ADMX generation, stage, sign, verify, pack), New-DeadLoadAdmx.ps1
+  packaging/setup/      Invoke-AppDeployToolkit.ps1 (PSADT deployment script), DeadLoad-Setup.ps1 (EXE wrapper), Config/
+  packaging/shared/     DeadLoad.Install.psm1 (install steps both packages run)
+  build/      Build.ps1 (tray build, ADMX generation, stage, sign, verify, pack, setup), New-DeadLoadAdmx.ps1,
+              DeadLoadSetup.psm1 and setup.lock.psd1 (setup EXE build and its pinned toolkit and ps2exe)
   tests/      *.Tests.ps1 (Pester 5+), TestHelpers.psm1, Invoke-Tests.ps1 (runs 5.1 and 7)
   measurements/raw/   gitignored probe output
 ```
@@ -426,20 +429,51 @@ Notifications: low disk (below `NotifyBelowGB`/`Percent`, at most every 4 h), cl
 
 ## 13. Packaging
 
-Chocolatey package `deadload` (version = engine version):
+Both packages run one install module, `DeadLoad.Install.psm1`, so install, upgrade and uninstall
+behave the same whichever way DeadLoad arrives:
 
-- `chocolateyInstall.ps1`: copy payload to `%ProgramFiles%\DeadLoad`; create
+- Install and upgrade: copy the payload to `%ProgramFiles%\DeadLoad`; create
   `%ProgramData%\DeadLoad` with the protected ACL; register the event source; register or
   replace the three tasks; set the Run key for the tray; write `HKLM\SOFTWARE\DeadLoad`
-  `Version` and `InstallPath`; apply package parameters; retire legacy (uninstall MSI
+  `Version` and `InstallPath`; apply the parameters; retire legacy (uninstall MSI
   `{DCD33BCE-C996-4E9B-9044-B77CCCB33EAD}`, upgrade code `{21C13EEE-E023-4C8E-BC5B-048D2B669921}`,
   remove `%ProgramFiles%\Get-FreeSpace` remnants).
-- `chocolateyUninstall.ps1`: remove tasks, Run key, event source; keep logs and archives unless
-  `/PurgeData`.
-- Parameters: `/NoTray`, `/ReportOnly` (sets local `ReportOnly=1`; `/ReportOnly:0` removes it), `/InstallAdmxLocally`,
-  `/PurgeData`.
+- Uninstall: remove tasks, Run key, event source and program folder; keep logs and archives unless
+  purge is asked for.
 - Scripts are invoked with `-File`, never inline `-Command`.
-- Every `.ps1`, `.psm1`, `.psd1` and `.exe` is signed and verified before `choco pack`.
+- Every `.ps1`, `.psm1`, `.psd1` and `.exe` is signed and verified before packing.
+
+Setup EXE `DeadLoad-<version>-Setup.exe` (D29, the primary package):
+
+- A PSADT 4.1.8 package (deployment script `packaging/setup/Invoke-AppDeployToolkit.ps1`, the
+  pinned toolkit, the staged payload and the install module), zipped into a ps2exe wrapper: a
+  console x64 EXE with a `requireAdministrator` manifest, signed like every other file.
+- The wrapper extracts into a new folder whose ACL allows only SYSTEM and Administrators before
+  anything is written to it (`%SystemRoot%\Temp` lets standard users add files to subfolders),
+  runs the deployment script with Windows PowerShell and returns its exit code.
+- Deploy mode when none is given: silent for SYSTEM, redirected input or output, or a shared
+  console (RMM agents, scripts, shells); interactive when double-clicked.
+- Arguments: `-DeploymentType Install|Uninstall|Repair` (Repair reinstalls the same version and
+  never asks), `-DeployMode Auto|Interactive|NonInteractive|Silent`,
+  `-ReportOnly 1|0` (1 sets local `ReportOnly=1`, 0 removes it, absent leaves it alone; an
+  interactive install without it asks, report-only pre-selected, and a closed or timed-out dialog
+  means report-only), `-NoTray`, `-InstallAdmxLocally`, `-PurgeData` (uninstall). An unknown
+  argument exits 87 before anything is extracted; a failed protected folder or extraction exits
+  69001; otherwise PSADT's exit codes (0, 3010, 1602, 1618, 60001, 60008).
+- Apps and features entry `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad`; the
+  setup keeps a copy of itself in `%ProgramFiles%\DeadLoad\setup` for its uninstall and repair
+  commands. Run from there, it restarts from a protected temporary copy; the uninstall moves the
+  running original aside and deletes it at the next restart.
+- Pins in `build/setup.lock.psd1`: PSADT 4.1.8 module zip and ps2exe 1.0.18, each by sha256. PSADT
+  ships unmodified (its own signatures, `COPYING.Lesser` included); see THIRD-PARTY-NOTICES.md.
+- Logs: PSADT's, in `%SystemRoot%\Logs\Software`.
+
+Chocolatey package `deadload` (version = engine version): `chocolateyInstall.ps1` and
+`chocolateyUninstall.ps1` call the install module; parameters `/NoTray`, `/ReportOnly` (sets local
+`ReportOnly=1`; `/ReportOnly:0` removes it), `/InstallAdmxLocally`, `/PurgeData`. Chocolatey keeps
+its own record, so this path creates no Apps and features entry (it updates the version and size
+of an existing one); running the setup EXE over a Chocolatey install upgrades it in place, and any
+uninstall removes the entry.
 
 ## 14. Inherited defects and their fixes
 

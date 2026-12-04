@@ -14,7 +14,7 @@ tracked as GitHub issues in the release milestones.
 | 0 Measure | Done for Revit and shared components on 7 hosts | `dwgviewr.exe` and `acad.exe` while running; Revit 2027 folders; Civil 3D (diagnostic) |
 | 1 Engine | Done; tests 1.1 to 1.22 pass on 5.1 and 7 | Handle-based operations (D32), atomic archive replace, run lock (0.2.0) |
 | 2 Configuration and ADMX | Done | Templates loaded in gpedit/GPMC; local settings writer (D28, 0.2.0) |
-| 3 Scheduler, Chocolatey, signing | Done in Windows Sandbox (83 checks, 2026-11-04) | Re-run on a signed release; MSI replaces Chocolatey as the primary package (D29, 0.3.0) |
+| 3 Scheduler, Chocolatey, signing | Done in Windows Sandbox (83 checks, 2026-11-04) | Re-run on a signed release; the setup EXE is the primary package (D29, 0.2.0) |
 | 4 Tray | Built; window tested in Sandbox light and dark | Narrator, high contrast, second monitor DPI, standard-user Analyze/Clean live, low-disk notification |
 | 5 Pilot | Superseded | 1.0 now requires public preview installs (ROADMAP); an organization's pilot uses the admin guide's pilot runbook |
 | 6 Rollout | Superseded | Per-organization; covered by the deployment guide (0.4.0) |

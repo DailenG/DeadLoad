@@ -6,12 +6,12 @@ How DeadLoad is versioned and released. The decision behind it is ARCHITECTURE D
 
 - SemVer 2.0. The **only** hand-edited version is `ModuleVersion` in
   `src/engine/DeadLoad/DeadLoad.psd1`. The Chocolatey nuspec, the tray's assembly and file version,
-  the MSI version (from 0.3.0) and the Group Policy template `revision` (Major.Minor) are derived from
+  the setup EXE version resource and the Group Policy template `revision` (Major.Minor) are derived from
   it by `build/Build.ps1` or checked against it by `tests/Version.Tests.ps1`. A build or test fails
   on any mismatch.
 - The diagnostic probe (`tools/Measure-AutodeskFootprint.ps1`) keeps its own version
   (`$script:ProbeVersion`) and ships inside every product release.
-- Tags are `vX.Y.Z`, annotated, created by the maintainer only. No prerelease suffixes: the MSI and the
+- Tags are `vX.Y.Z`, annotated, created by the maintainer only. No prerelease suffixes: the setup EXE and the
   tray version cannot carry them; a preview is stated in the release title.
 - A released version is never rebuilt. Any fix is a new patch number.
 
@@ -19,7 +19,7 @@ How DeadLoad is versioned and released. The decision behind it is ARCHITECTURE D
 
 Exported cmdlets and their parameters; category ids; setting names, registry value names and their
 meaning; Group Policy policy names; event ids; the fields of `last-run.json`, run reports and status
-files; the user-action command line and its JSON; MSI properties and Chocolatey package parameters.
+files; the user-action command line and its JSON; setup EXE arguments and Chocolatey package parameters.
 
 ### What bumps what
 
@@ -96,8 +96,11 @@ On the maintainer's workstation: import the kit module (or set `DEADLOAD_SIGN_KI
 checkout), tag the release commit, then `pwsh -File build\Build.ps1 -Release`. `-Release` refuses a
 dirty tree or a HEAD not tagged `v<ModuleVersion>`, stamps the commit into the tray and
 `build.json`, signs once, requires a timestamp on every signature, and writes `out\release\` (the
-Chocolatey package, `DeadLoad-PolicyTemplates-<version>.zip`, the probe, `SHA256SUMS.txt`, and
-`UNSIGNED.txt` when unsigned). Without signing configuration the build says
+setup EXE `DeadLoad-<version>-Setup.exe`, the Chocolatey package `deadload.<version>.nupkg`,
+`DeadLoad-PolicyTemplates-<version>.zip`, the probe `Measure-AutodeskFootprint.ps1`,
+`SHA256SUMS.txt`, and `UNSIGNED.txt` when unsigned). Building the setup EXE needs ps2exe and
+PSAppDeployToolkit at the versions and hashes in `build/setup.lock.psd1`, downloaded on the first
+build (network access). Without signing configuration the build says
 `UNSIGNED development build`; unsigned builds are for test machines only.
 
 Trusted Signing certificates are short-lived (a new one daily), so every signature must carry a

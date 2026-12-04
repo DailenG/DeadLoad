@@ -1,15 +1,21 @@
 <#
     .SYNOPSIS
-        Install, upgrade and uninstall helpers for the DeadLoad Chocolatey package.
+        Install, upgrade and uninstall helpers shared by both DeadLoad packages: the Chocolatey
+        package and the setup EXE (a PSAppDeployToolkit package).
 
     .DESCRIPTION
-        chocolateyInstall.ps1 and chocolateyUninstall.ps1 stay thin and call these functions,
-        so every step can be unit tested against a %TEMP% sandbox or an HKCU test key: each
-        function takes the root path it changes as a parameter, and every state change is
-        behind SupportsShouldProcess. build/Build.ps1 imports it for Get-DLManifestData,
-        Copy-DLTree and Remove-DLProductTree.
+        Install-DLProduct and Uninstall-DLProduct hold the one install and uninstall sequence;
+        chocolateyInstall.ps1, chocolateyUninstall.ps1 and the setup's Invoke-AppDeployToolkit.ps1
+        only gather options and call them, so both packages install, upgrade and uninstall the
+        same way. The step functions stay small so each can be unit tested against a %TEMP%
+        sandbox or an HKCU test key: each takes the root path it changes as a parameter, and
+        every state change is behind SupportsShouldProcess. build/Build.ps1 imports it for
+        Get-DLManifestData, Copy-DLTree and Remove-DLProductTree.
 
-        Runs under Windows PowerShell 5.1 (Chocolatey) and PowerShell 7 (build, tests).
+        The build copies this file into the Chocolatey package (tools\) and into the setup
+        package (SupportFiles\).
+
+        Runs under Windows PowerShell 5.1 (Chocolatey, PSADT) and PowerShell 7 (build, tests).
 #>
 
 Set-StrictMode -Version 2.0
@@ -24,6 +30,10 @@ $script:DLSidSystem = 'S-1-5-18'
 $script:DLSidAdministrators = 'S-1-5-32-544'
 $script:DLSidUsers = 'S-1-5-32-545'
 $script:DLPackageSwitches = @('NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData')
+# Apps and features entry the setup EXE writes (64-bit view; the installers refuse a 32-bit host).
+$script:DLUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad'
+$script:DLSetupExeName = 'DeadLoad-Setup.exe'
+$script:DLProjectUrl = 'https://github.com/DailenG/DeadLoad'
 
 function Test-DLReparsePoint
 {
@@ -825,8 +835,449 @@ function Remove-DLLegacyChocolateyPackage
     return 'Removed'
 }
 
+function Get-DLFolderSizeKB
+{
+    # Apps and features shows EstimatedSize in KB; links are neither entered nor counted.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Path)
+
+    if (-not [System.IO.Directory]::Exists($Path)) { return 0 }
+    [int64]$bytes = 0
+    $stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $stack.Push((New-Object System.IO.DirectoryInfo $Path))
+    while ($stack.Count -gt 0)
+    {
+        foreach ($entry in $stack.Pop().GetFileSystemInfos())
+        {
+            if (Test-DLReparsePoint -Item $entry) { continue }
+            if ($entry -is [System.IO.DirectoryInfo]) { $stack.Push($entry) } else { $bytes += $entry.Length }
+        }
+    }
+    return [int][math]::Ceiling($bytes / 1KB)
+}
+
+function Set-DLUninstallEntry
+{
+    <#
+        .SYNOPSIS
+            Writes the Apps and features entry of a setup EXE install, or refreshes the version
+            and size of an existing one.
+
+        .DESCRIPTION
+            With -SetupExe (the copy in <InstallPath>\setup) every value is written: display
+            values, NoModify and NoRepair, and the two uninstall commands that run that copy
+            (UninstallString interactive, QuietUninstallString silent for RMM tools). Without it
+            (a Chocolatey install, which has its own record) only an existing entry is touched:
+            DisplayVersion and EstimatedSize, so Apps and features never shows an older version
+            than the one installed. Returns Written, Updated, Absent or WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [string]$Path = $script:DLUninstallKey,
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [string]$InstallPath,
+        [string]$SetupExe
+    )
+
+    $size = Get-DLFolderSizeKB -Path $InstallPath
+    if (-not $SetupExe)
+    {
+        if (-not (Test-Path -LiteralPath $Path)) { return 'Absent' }
+        if (-not $PSCmdlet.ShouldProcess($Path, 'Update DisplayVersion and EstimatedSize')) { return 'WhatIf' }
+        $null = New-ItemProperty -LiteralPath $Path -Name 'DisplayVersion' -Value $Version -PropertyType String -Force
+        $null = New-ItemProperty -LiteralPath $Path -Name 'EstimatedSize' -Value $size -PropertyType DWord -Force
+        return 'Updated'
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Write the Apps and features entry')) { return 'WhatIf' }
+    if (-not (Test-Path -LiteralPath $Path)) { $null = New-Item -Path $Path -Force }
+    $icon = Join-Path $InstallPath 'tray\DeadLoadTray.exe'
+    if (-not [System.IO.File]::Exists($icon)) { $icon = $SetupExe }
+    # Quoted: the path has a space (Program Files) and an unquoted command line is a hijack risk.
+    $command = '"{0}" -DeploymentType Uninstall -DeployMode {1}'
+    $strings = [ordered]@{
+        DisplayName          = 'DeadLoad'
+        DisplayVersion       = $Version
+        Publisher            = 'DeadLoad'
+        InstallLocation      = $InstallPath
+        DisplayIcon          = $icon
+        URLInfoAbout         = $script:DLProjectUrl
+        UninstallString      = ($command -f $SetupExe, 'Interactive')
+        QuietUninstallString = ($command -f $SetupExe, 'Silent')
+    }
+    foreach ($name in $strings.Keys) { $null = New-ItemProperty -LiteralPath $Path -Name $name -Value $strings[$name] -PropertyType String -Force }
+    $dwords = [ordered]@{ EstimatedSize = $size; NoModify = 1; NoRepair = 1 }
+    foreach ($name in $dwords.Keys) { $null = New-ItemProperty -LiteralPath $Path -Name $name -Value $dwords[$name] -PropertyType DWord -Force }
+    return 'Written'
+}
+
+function Remove-DLUninstallEntry
+{
+    # Any uninstall removes the entry, a Chocolatey one included: the product it describes is
+    # gone either way, and an entry pointing at a deleted setup copy could not be removed by hand.
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([string]$Path = $script:DLUninstallKey)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return 'Absent' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the Apps and features entry')) { return 'WhatIf' }
+    Remove-Item -LiteralPath $Path -Force
+    return 'Removed'
+}
+
+function Register-DLDeleteAtRestart
+{
+    # The one place a file is queued for deletion at the next restart (MoveFileEx with no
+    # destination, MOVEFILE_DELAY_UNTIL_REBOOT), so tests can replace it.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Path)
+
+    if (-not ('DeadLoadInstall.RestartDelete' -as [type]))
+    {
+        # IntPtr, not string: PowerShell passes $null to a string parameter as "", and MoveFileEx
+        # then reads an empty destination instead of "delete".
+        Add-Type -Namespace DeadLoadInstall -Name RestartDelete -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool MoveFileEx(string existingFileName, System.IntPtr newFileName, int flags);'
+    }
+    if (-not [DeadLoadInstall.RestartDelete]::MoveFileEx($Path, [System.IntPtr]::Zero, 4))
+    {
+        throw (New-Object System.ComponentModel.Win32Exception ([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()))
+    }
+}
+
+function Install-DLSetupCopy
+{
+    <#
+        .SYNOPSIS
+            Copies the setup EXE to <Destination>\DeadLoad-Setup.exe, the file the Apps and
+            features commands run.
+
+        .DESCRIPTION
+            Nothing is copied when the copy there is already identical: a setup run from that
+            copy relaunches from a temporary copy of itself, and the original waits for it, so it
+            is in use and cannot be overwritten. A different copy in use is renamed aside
+            (*.dlold-<id>, a running image can be renamed but not deleted) and goes at a later
+            install. Returns Path and Mode (Created, Replaced, Current or WhatIf).
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([Parameter(Mandatory)] [string]$Source, [Parameter(Mandatory)] [string]$Destination)
+
+    $target = Join-Path $Destination $script:DLSetupExeName
+    if (-not $PSCmdlet.ShouldProcess($target, ('Copy the setup from {0}' -f $Source))) { return [pscustomobject]@{ Path = $target; Mode = 'WhatIf' } }
+    $folder = [System.IO.Directory]::CreateDirectory($Destination)
+    if (Test-DLReparsePoint -Item $folder) { throw ('Refused: {0} is a reparse point.' -f $Destination) }
+    foreach ($stale in $folder.GetFiles('*.dlold-*'))
+    {
+        try { [System.IO.File]::Delete($stale.FullName) } catch { Write-Verbose ('Still in use: {0}' -f $stale.FullName) }
+    }
+
+    if (-not [System.IO.File]::Exists($target))
+    {
+        [System.IO.File]::Copy($Source, $target, $false)
+        return [pscustomobject]@{ Path = $target; Mode = 'Created' }
+    }
+    if ((Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)
+    {
+        return [pscustomobject]@{ Path = $target; Mode = 'Current' }
+    }
+    try { [System.IO.File]::Copy($Source, $target, $true) }
+    catch
+    {
+        [System.IO.File]::Move($target, ('{0}.dlold-{1}' -f $target, [guid]::NewGuid().ToString('N')))
+        [System.IO.File]::Copy($Source, $target, $false)
+    }
+    return [pscustomobject]@{ Path = $target; Mode = 'Replaced' }
+}
+
+function Remove-DLSetupCopy
+{
+    <#
+        .SYNOPSIS
+            Removes <InstallPath>\setup, the setup EXE's copy of itself.
+
+        .DESCRIPTION
+            An uninstall started from Apps and features runs that copy, which relaunches itself
+            from a temporary folder and waits to return the exit code: the copy is still running
+            here. A running image cannot be deleted but can be renamed, so it is moved to
+            AsideFolder (the temporary folder, same volume) and queued for deletion at the next
+            restart, and the folder goes. When even the move fails, the file is queued where it
+            is. A failed queueing is a warning, not a failed uninstall: the leftover is harmless.
+            Returns Absent, Removed, MovedForRestart, DeleteAtRestart or WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param ([Parameter(Mandatory)] [string]$Path, [string]$AsideFolder = [System.IO.Path]::GetTempPath())
+
+    if (-not [System.IO.Directory]::Exists($Path)) { return 'Absent' }
+    $folder = New-Object System.IO.DirectoryInfo $Path
+    if (Test-DLReparsePoint -Item $folder) { throw ('Refused: {0} is a reparse point.' -f $Path) }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the setup copy')) { return 'WhatIf' }
+
+    $result = 'Removed'
+    foreach ($file in $folder.GetFiles())
+    {
+        try
+        {
+            [System.IO.File]::SetAttributes($file.FullName, [System.IO.FileAttributes]::Normal)
+            [System.IO.File]::Delete($file.FullName)
+        }
+        catch
+        {
+            $aside = Join-Path $AsideFolder ('DeadLoad-Setup-{0}.dlold' -f [guid]::NewGuid().ToString('N'))
+            $moved = $false
+            try
+            {
+                [System.IO.File]::Move($file.FullName, $aside)
+                $moved = $true
+            }
+            catch { Write-Verbose ('{0} cannot be moved: {1}' -f $file.FullName, $_.Exception.Message) }
+            $pending = $file.FullName
+            if ($moved) { $pending = $aside }
+            $queued = $true
+            try { Register-DLDeleteAtRestart -Path $pending }
+            catch
+            {
+                $queued = $false
+                Write-Warning ('{0} could not be queued for deletion at the next restart ({1}); delete it by hand.' -f $pending, $_.Exception.Message)
+            }
+            if ($moved)
+            {
+                if ($result -eq 'Removed') { $result = 'MovedForRestart' }
+                if ($queued) { Write-Host ('{0} is in use; moved to {1} and deleted at the next restart.' -f $file.FullName, $aside) }
+            }
+            else
+            {
+                $result = 'DeleteAtRestart'
+                if ($queued) { Write-Warning ('{0} is in use; it is deleted at the next restart.' -f $file.FullName) }
+            }
+        }
+    }
+    if ($result -ne 'DeleteAtRestart') { [System.IO.Directory]::Delete($Path, $false) }
+    return $result
+}
+
+function Install-DLProduct
+{
+    <#
+        .SYNOPSIS
+            Installs or upgrades DeadLoad from a payload folder: the one install sequence of both
+            packages (chocolateyInstall.ps1 and the setup's Invoke-AppDeployToolkit.ps1).
+
+        .DESCRIPTION
+            Every step is idempotent; an upgrade re-runs the same sequence:
+              1. retire the legacy Get-FreeSpace product (MSI, folders, tasks, Chocolatey record)
+                 first, so its tasks cannot run against a half-installed DeadLoad;
+              2. swap the payload folders (engine, tray, policy, tools) into InstallPath;
+              3. data folder with the protected ACL (content kept);
+              4. event source;
+              5. HKLM\SOFTWARE\DeadLoad Version, InstallPath and the ReportOnly option;
+              6. tray Run value (a running tray is never stopped: it keeps the old image until
+                 the user signs in again);
+              7. optional local policy templates;
+              8. scheduled tasks, created or replaced by the installed engine;
+              9. Apps and features: with -SetupExe the setup copies itself to
+                 <InstallPath>\setup and writes the entry; without it an existing entry only
+                 gets the new version (Set-DLUninstallEntry).
+            Progress lines go to the host (Write-Host): Chocolatey shows only host output, and
+            the setup redirects the information stream into its log. Never touches the content
+            of DataPath or HKLM\SOFTWARE\Policies\DeadLoad.
+
+        .PARAMETER Options
+            Get-DLPackageOptions output (NoTray, ReportOnly, InstallAdmxLocally, PurgeData).
+
+        .OUTPUTS
+            Version, InstallPath, TrayExe ($null when the tray is not installed), UninstallEntry
+            (Written, Updated, Absent).
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param
+    (
+        [Parameter(Mandatory)] [string]$Payload,
+        [Parameter(Mandatory)] [psobject]$Options,
+        [string]$InstallPath = (Join-Path $env:ProgramFiles 'DeadLoad'),
+        [string]$DataPath = (Join-Path $env:ProgramData 'DeadLoad'),
+        [string]$SetupExe
+    )
+
+    # A 32-bit host on 64-bit Windows would write the WOW6432Node registry view and the x86
+    # Program Files folder, where neither the engine nor the tasks look.
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess)
+    {
+        throw 'DeadLoad must be installed from a 64-bit PowerShell host on 64-bit Windows.'
+    }
+    $version = [string](Get-DLManifestData -Path (Join-Path $Payload 'engine\DeadLoad\DeadLoad.psd1')).ModuleVersion
+    if (-not $PSCmdlet.ShouldProcess($InstallPath, ('Install DeadLoad {0}' -f $version))) { return }
+    if ($Options.PurgeData) { Write-Host 'PurgeData applies to uninstall only; ignored.' }
+
+    # 1. Legacy Get-FreeSpace.
+    foreach ($entry in @(Find-DLLegacyInstall))
+    {
+        Write-Host ('Removing legacy {0} {1} ({2})' -f $entry.DisplayName, $entry.DisplayVersion, $entry.ProductCode)
+        $msiLog = Join-Path $env:TEMP 'DeadLoad-legacy-msi-uninstall.log'
+        $result = Uninstall-DLLegacyMsi -ProductCode $entry.ProductCode -LogPath $msiLog -Confirm:$false
+        Write-Host ('Legacy MSI: {0} (log {1})' -f $result, $msiLog)
+        break
+    }
+    $legacyFolders = @(Join-Path $env:ProgramFiles 'Get-FreeSpace')
+    if (${env:ProgramFiles(x86)}) { $legacyFolders += Join-Path ${env:ProgramFiles(x86)} 'Get-FreeSpace' }
+    foreach ($folder in $legacyFolders)
+    {
+        $result = Remove-DLLegacyFolder -Path $folder -Confirm:$false
+        if ($result -ne 'Absent') { Write-Host ('Legacy folder {0}: {1}' -f $folder, $result) }
+    }
+    $legacyTasks = @(Get-DLLegacyTask)
+    if ($legacyTasks.Count -gt 0)
+    {
+        foreach ($removed in @(Remove-DLLegacyTask -Task $legacyTasks -Confirm:$false)) { Write-Host ('Legacy task removed: {0}' -f $removed) }
+    }
+    # The product is gone; drop Chocolatey's record of a package that installed it, or choco
+    # upgrade all would put it back beside DeadLoad.
+    foreach ($package in @(Find-DLLegacyChocolateyPackage))
+    {
+        $result = Remove-DLLegacyChocolateyPackage -Id $package.Id -Confirm:$false
+        Write-Host ('Legacy Chocolatey package {0} {1} (matched by {2}): {3}' -f $package.Id, $package.Version, $package.MatchedBy, $result)
+    }
+
+    # 2. Program files.
+    foreach ($row in @(Install-DLPayload -Source $Payload -Destination $InstallPath -Confirm:$false))
+    {
+        Write-Host ('{0}: {1}' -f $row.Folder, $row.Mode)
+    }
+
+    # 3 and 4. Data folder and event source.
+    Set-DLDataAcl -Path $DataPath -Confirm:$false
+    Write-Host ('Event source DeadLoad: {0}' -f (Register-DLEventSource -Confirm:$false))
+
+    # 5. Local registry values the engine and support read.
+    Set-DLLocalRegistry -Version $version -InstallPath $InstallPath -ReportOnly $Options.ReportOnly -Confirm:$false
+    if ($Options.ReportOnly -eq $true) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
+    elseif ($Options.ReportOnly -eq $false) { Write-Host 'Local ReportOnly value cleared in HKLM\SOFTWARE\DeadLoad (policy, if set, still applies).' }
+
+    # 6. Tray at sign-in.
+    $trayExe = Join-Path $InstallPath 'tray\DeadLoadTray.exe'
+    $trayInstalled = [System.IO.File]::Exists($trayExe)
+    if ($Options.NoTray)
+    {
+        Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
+    }
+    elseif ($trayInstalled)
+    {
+        Set-DLTrayRunKey -ExePath $trayExe -Confirm:$false
+    }
+    else
+    {
+        Write-Warning ('{0} is not in this package; the tray is not started at sign-in.' -f $trayExe)
+    }
+
+    # 7. Optional local policy templates (domains normally use the central store).
+    if ($Options.InstallAdmxLocally)
+    {
+        foreach ($file in @(Install-DLAdmx -Source (Join-Path $InstallPath 'policy') -Confirm:$false)) { Write-Host ('Policy template: {0}' -f $file) }
+    }
+
+    # 8. Scheduled tasks, created or replaced by the installed engine itself.
+    Import-Module (Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1') -Force
+    foreach ($row in @(Sync-DeadLoadSchedule -Register -InstallPath $InstallPath -Confirm:$false))
+    {
+        Write-Host ('Task {0}: {1}' -f $row.Name, $row.Action)
+    }
+
+    # 9. Apps and features.
+    if ($SetupExe)
+    {
+        $copy = Install-DLSetupCopy -Source $SetupExe -Destination (Join-Path $InstallPath 'setup') -Confirm:$false
+        Write-Host ('Setup copy {0}: {1}' -f $copy.Path, $copy.Mode)
+        $entry = Set-DLUninstallEntry -Version $version -InstallPath $InstallPath -SetupExe $copy.Path -Confirm:$false
+    }
+    else
+    {
+        $entry = Set-DLUninstallEntry -Version $version -InstallPath $InstallPath -Confirm:$false
+    }
+    if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
+
+    Write-Host ('DeadLoad {0} installed in {1}.' -f $version, $InstallPath)
+    $installedTray = $null
+    if ($trayInstalled) { $installedTray = $trayExe }
+    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry }
+}
+
+function Uninstall-DLProduct
+{
+    <#
+        .SYNOPSIS
+            Uninstalls DeadLoad: the one uninstall sequence of both packages.
+
+        .DESCRIPTION
+            Removes the scheduled tasks (first, so no run starts while files go), the tray Run
+            value, the event source, the setup copy, the program folder, the Apps and features
+            entry and the package's local registry values. DataPath (reports, logs) and any other
+            local settings stay unless Options.PurgeData. HKLM\SOFTWARE\Policies\DeadLoad belongs
+            to Group Policy and is never touched. A tray still running in a user session holds its
+            exe open; it is never stopped here (that would interrupt the user): the rest goes and
+            the leftover is reported.
+
+        .OUTPUTS
+            InstallPath, Removed (the program folder is gone), DataPath, Purged.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    param
+    (
+        [Parameter(Mandatory)] [psobject]$Options,
+        [string]$InstallPath = (Join-Path $env:ProgramFiles 'DeadLoad'),
+        [string]$DataPath = (Join-Path $env:ProgramData 'DeadLoad')
+    )
+
+    if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess)
+    {
+        throw 'DeadLoad must be uninstalled from a 64-bit PowerShell host on 64-bit Windows.'
+    }
+    if (-not $PSCmdlet.ShouldProcess($InstallPath, 'Uninstall DeadLoad')) { return }
+
+    # The engine owns the task layout.
+    $engineManifest = Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1'
+    if (Test-Path -LiteralPath $engineManifest)
+    {
+        Import-Module $engineManifest -Force
+        foreach ($row in @(Sync-DeadLoadSchedule -Remove -Confirm:$false)) { Write-Host ('Task {0}: {1}' -f $row.Name, $row.Action) }
+        Remove-Module -Name DeadLoad -Force -ErrorAction SilentlyContinue
+    }
+    else
+    {
+        Write-Warning ('{0} not found; scheduled tasks in \DeadLoad\ were not removed.' -f $engineManifest)
+    }
+
+    Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
+    Write-Host ('Event source DeadLoad: {0}' -f (Unregister-DLEventSource -Confirm:$false))
+
+    $setupResult = Remove-DLSetupCopy -Path (Join-Path $InstallPath 'setup') -Confirm:$false
+    if ($setupResult -ne 'Absent') { Write-Host ('Setup copy: {0}' -f $setupResult) }
+    try
+    {
+        if (Remove-DLProductTree -Path $InstallPath -Confirm:$false) { Write-Host ('Removed {0}' -f $InstallPath) }
+    }
+    catch
+    {
+        Write-Warning ('{0} not fully removed ({1}). Remove it after the users sign out.' -f $InstallPath, $_.Exception.Message)
+    }
+
+    $entry = Remove-DLUninstallEntry -Confirm:$false
+    if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
+    Write-Host ('HKLM\SOFTWARE\DeadLoad: {0}' -f (Remove-DLLocalRegistry -Purge:$Options.PurgeData -Confirm:$false))
+
+    $purged = $false
+    if ($Options.PurgeData)
+    {
+        if (Remove-DLProductTree -Path $DataPath -Confirm:$false) { Write-Host ('Removed {0}' -f $DataPath) }
+        $purged = $true
+    }
+    else
+    {
+        Write-Host ('{0} kept (reports and logs). Uninstall with PurgeData to remove it.' -f $DataPath)
+    }
+    return [pscustomobject]@{ InstallPath = $InstallPath; Removed = (-not [System.IO.Directory]::Exists($InstallPath)); DataPath = $DataPath; Purged = $purged }
+}
+
 Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-DLProductTree, Copy-DLTree, Install-DLPayload,
     Set-DLDataAcl, Register-DLEventSource, Unregister-DLEventSource, Set-DLLocalRegistry, Remove-DLLocalRegistry,
     Set-DLTrayRunKey, Remove-DLTrayRunKey, Install-DLAdmx, Find-DLLegacyInstall, Uninstall-DLLegacyMsi,
     Remove-DLLegacyFolder, Get-DLLegacyTask, Remove-DLLegacyTask, Find-DLLegacyChocolateyPackage,
-    Remove-DLLegacyChocolateyPackage
+    Remove-DLLegacyChocolateyPackage, Set-DLUninstallEntry, Remove-DLUninstallEntry, Install-DLSetupCopy,
+    Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct

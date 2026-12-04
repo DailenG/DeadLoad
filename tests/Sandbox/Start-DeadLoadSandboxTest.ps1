@@ -1,20 +1,27 @@
 <#
     .SYNOPSIS
-        Runs the phase 3 install acceptance (docs/OPERATIONS.md section 9) in Windows Sandbox.
+        Runs the install acceptance (docs/OPERATIONS.md section 9) in Windows Sandbox, for the
+        Chocolatey package and the setup EXE.
 
     .DESCRIPTION
-        On the host: builds an upgrade package one patch version above the current one from a
-        temporary git worktree of HEAD (the repository is not modified), copies both packages,
-        the local Chocolatey package and the in-sandbox scripts to out\sandbox\<stamp>\in, writes
-        a .wsb that maps it read-only and maps out\sandbox\<stamp>\out writable, and opens the
-        sandbox. Inside, Invoke-DeadLoadSandboxAcceptance.ps1 runs at logon and writes
-        results.json, summary.txt and DONE to the out folder. Closing the sandbox discards it.
+        On the host: builds an upgrade one patch version above the current one (the .nupkg and
+        the setup EXE) from a temporary copy of the working tree, so uncommitted changes are
+        tested exactly as the install packages were built (the repository is not modified;
+        tracked and untracked files are copied, ignored ones are not). It copies both packages,
+        both setup EXEs, the local Chocolatey package and the in-sandbox scripts to
+        out\sandbox\<stamp>\in, writes a .wsb that maps it read-only and maps
+        out\sandbox\<stamp>\out writable, and opens the sandbox. Inside,
+        Invoke-DeadLoadSandboxAcceptance.ps1 runs at logon and writes results.json, summary.txt
+        and DONE to the out folder. Closing the sandbox discards it.
 
     .PARAMETER Package
         The package to install first. Default: out\deadload.<ModuleVersion>.nupkg.
 
+    .PARAMETER Setup
+        The setup EXE to install first. Default: out\DeadLoad-<ModuleVersion>-Setup.exe.
+
     .PARAMETER NoSign
-        Build the upgrade package unsigned (the AllSigned and signature checks then fail).
+        Build the upgrade unsigned (the AllSigned and signature checks then fail).
 
     .PARAMETER NoLaunch
         Prepare the run folder and .wsb only.
@@ -27,6 +34,7 @@
 param
 (
     [string]$Package,
+    [string]$Setup,
     [string]$LegacyMsi,
     [switch]$NoSign,
     [switch]$NoLaunch
@@ -38,7 +46,11 @@ $manifest = Join-Path $repo 'src\engine\DeadLoad\DeadLoad.psd1'
 $version = [version](Test-ModuleManifest -Path $manifest).Version
 $upgrade = '{0}.{1}.{2}' -f $version.Major, $version.Minor, ($version.Build + 1)
 if (-not $Package) { $Package = Join-Path $repo ('out\deadload.{0}.nupkg' -f $version) }
-if (-not (Test-Path -LiteralPath $Package)) { throw ('Package {0} not found; run build\Build.ps1 first.' -f $Package) }
+if (-not $Setup) { $Setup = Join-Path $repo ('out\DeadLoad-{0}-Setup.exe' -f $version) }
+foreach ($file in $Package, $Setup)
+{
+    if (-not (Test-Path -LiteralPath $file)) { throw ('{0} not found; run build\Build.ps1 first.' -f $file) }
+}
 if ($LegacyMsi -and -not (Test-Path -LiteralPath $LegacyMsi)) { throw ('Legacy MSI {0} not found.' -f $LegacyMsi) }
 $chocolatey = Join-Path $env:ProgramData 'chocolatey\lib\chocolatey\chocolatey.nupkg'
 if (-not (Test-Path -LiteralPath $chocolatey)) { throw ('{0} not found: Chocolatey must be installed on the host.' -f $chocolatey) }
@@ -51,36 +63,52 @@ $out = Join-Path $run 'out'
 New-Item -ItemType Directory -Path $in, $out -Force | Out-Null
 if ($LegacyMsi) { Copy-Item -LiteralPath $LegacyMsi -Destination (Join-Path $in 'get-freespace.msi') }
 
-# Upgrade package: HEAD in a detached worktree, version bumped in the two places Build.ps1
-# requires to match, built straight into the run folder.
-$worktree = Join-Path ([IO.Path]::GetTempPath()) ('deadload-upgrade-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
-& git -C $repo worktree add --detach $worktree HEAD
-if ($LASTEXITCODE -ne 0) { throw 'git worktree add failed.' }
+# Upgrade build: a copy of the working tree (what git tracks plus untracked files it does not
+# ignore), version bumped in the two places Build.ps1 requires to match, built straight into
+# the run folder. The build cache is shared so the pinned downloads are not fetched again.
+$copy = Join-Path ([IO.Path]::GetTempPath()) ('deadload-upgrade-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+$files = @(& git -C $repo ls-files --cached --others --exclude-standard)
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed.' }
+$previousCache = $env:DEADLOAD_BUILD_CACHE
 try
 {
-    $files = @(
-        @{ Path = Join-Path $worktree 'src\engine\DeadLoad\DeadLoad.psd1'; Pattern = "(ModuleVersion\s*=\s*')[^']+(')" }
-        @{ Path = Join-Path $worktree 'packaging\chocolatey\deadload.nuspec'; Pattern = '(<version>)[^<]+(</version>)' }
-    )
-    foreach ($file in $files)
+    foreach ($relative in $files)
     {
-        $text = [IO.File]::ReadAllText($file.Path)
-        $bumped = [regex]::Replace($text, $file.Pattern, ('${1}' + $upgrade + '${2}'))
-        if ($bumped -eq $text) { throw ('Version not found in {0}.' -f $file.Path) }
-        [IO.File]::WriteAllText($file.Path, $bumped, (New-Object Text.UTF8Encoding($false)))
+        $source = Join-Path $repo $relative
+        if (-not [IO.File]::Exists($source)) { continue }
+        $target = Join-Path $copy $relative
+        [void][IO.Directory]::CreateDirectory((Split-Path -Path $target -Parent))
+        [IO.File]::Copy($source, $target, $true)
     }
+    $bumps = @(
+        @{ Path = Join-Path $copy 'src\engine\DeadLoad\DeadLoad.psd1'; Pattern = "(ModuleVersion\s*=\s*')[^']+(')" }
+        @{ Path = Join-Path $copy 'packaging\chocolatey\deadload.nuspec'; Pattern = '(<version>)[^<]+(</version>)' }
+    )
+    foreach ($bump in $bumps)
+    {
+        $text = [IO.File]::ReadAllText($bump.Path)
+        $bumped = [regex]::Replace($text, $bump.Pattern, ('${1}' + $upgrade + '${2}'))
+        if ($bumped -eq $text) { throw ('Version not found in {0}.' -f $bump.Path) }
+        [IO.File]::WriteAllText($bump.Path, $bumped, (New-Object Text.UTF8Encoding($false)))
+    }
+    if (-not $env:DEADLOAD_BUILD_CACHE) { $env:DEADLOAD_BUILD_CACHE = Join-Path $repo 'build\cache' }
     $build = @{ OutputPath = (Join-Path $run 'build') }
     if ($NoSign) { $build['NoSign'] = $true }
-    $summary = & (Join-Path $worktree 'build\Build.ps1') @build | Select-Object -Last 1
+    $summary = & (Join-Path $copy 'build\Build.ps1') @build | Select-Object -Last 1
     if (-not $summary.Package) { throw 'The upgrade build made no package.' }
-    Copy-Item -LiteralPath $summary.Package -Destination $in
+    if (-not $summary.Setup) { throw 'The upgrade build made no setup EXE.' }
+    Copy-Item -LiteralPath $summary.Package, $summary.Setup -Destination $in
 }
 finally
 {
-    & git -C $repo worktree remove --force $worktree
+    $env:DEADLOAD_BUILD_CACHE = $previousCache
+    # The product's own link-refusing tree delete, never a recursive Remove-Item.
+    Import-Module (Join-Path $repo 'packaging\shared\DeadLoad.Install.psm1') -Force
+    [void](Remove-DLProductTree -Path $copy -Confirm:$false)
 }
 
 Copy-Item -LiteralPath $Package -Destination $in
+Copy-Item -LiteralPath $Setup -Destination (Join-Path $in ('DeadLoad-{0}-Setup.exe' -f $version))
 Copy-Item -LiteralPath $chocolatey -Destination (Join-Path $in 'chocolatey.nupkg')
 foreach ($name in 'Invoke-DeadLoadSandboxAcceptance.ps1', 'Invoke-DeadLoadSandboxStandardUser.ps1')
 {

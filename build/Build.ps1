@@ -1,7 +1,7 @@
 <#
     .SYNOPSIS
-        Builds the DeadLoad Chocolatey package: tray build, policy templates, stage, sign,
-        verify, pack (ARCHITECTURE section 13, PRD FR-21 and FR-22).
+        Builds the DeadLoad packages: tray build, policy templates, stage, sign, verify, the
+        Chocolatey package and the setup EXE (ARCHITECTURE section 13, D29, PRD FR-21 and FR-22).
 
     .DESCRIPTION
         0. Reads the version: ModuleVersion in src\engine\DeadLoad\DeadLoad.psd1 is the only
@@ -17,29 +17,39 @@
            engine\Invoke-DeadLoadUserAction.ps1, tray\DeadLoadTray.exe (+ .config and any
            dll), policy\, tools\Measure-AutodeskFootprint.ps1 (the diagnostic the support
            bundle runs). With -StageOnly the build stops here.
-        4. Assembles <OutputPath>\pack (a working copy of packaging\chocolatey with the stage
-           as tools\payload) so the repository is never dirtied.
-        5. Signs every .ps1, .psm1, .psd1, .exe and .dll in the package (payload AND the
-           Chocolatey scripts, FR-22) once, with the owner's code-signing-kit module
-           (DailenG/code-signing-kit, module\TrustedSigning) when it is available and
-           configured, then verifies each one twice (Test-TrustedSigningSignature and
-           Get-AuthenticodeSignature Status Valid with a timestamp, one signer subject for
-           all); any mismatch fails the build. The kit is taken from DEADLOAD_SIGN_KIT (a kit
-           checkout, as in the release workflow) or, on the owner's workstation, from an
-           already imported or installed module named TrustedSigning that exports the kit's
-           commands; Microsoft's unrelated public module of that name is not used. The
-           signing target comes from DEADLOAD_SIGN_ACCOUNT, DEADLOAD_SIGN_ENDPOINT and
-           DEADLOAD_SIGN_PROFILE when set, else from the kit's own AZURE_TRUSTED_SIGNING_*
+        4. Assembles <OutputPath>\pack (a working copy of packaging\chocolatey plus the shared
+           install module packaging\shared\DeadLoad.Install.psm1 in tools\, with the stage as
+           tools\payload) so the repository is never dirtied. Assembles <OutputPath>\setup\package,
+           the setup's PSAppDeployToolkit package (build\DeadLoadSetup.psm1): the deployment
+           script and config from packaging\setup, the app icon, and PSAppDeployToolkit and
+           ps2exe at the versions and sha256 pinned in build\setup.lock.psd1 (downloaded into
+           the build cache, build\cache or DEADLOAD_BUILD_CACHE; this needs the network once).
+        5. Signs every .ps1, .psm1, .psd1, .exe and .dll in the Chocolatey package (payload AND
+           the Chocolatey scripts, FR-22) and the setup package's own scripts once, with the
+           owner's code-signing-kit module (DailenG/code-signing-kit, module\TrustedSigning)
+           when it is available and configured, then verifies each one twice
+           (Test-TrustedSigningSignature and Get-AuthenticodeSignature Status Valid with a
+           timestamp, one signer subject for all); any mismatch fails the build. The toolkit
+           is shipped as its vendor signed it and is never re-signed. The kit is taken from
+           DEADLOAD_SIGN_KIT (a kit checkout, as in the release workflow) or, on the owner's
+           workstation, from an already imported or installed module named TrustedSigning
+           that exports the kit's commands; Microsoft's unrelated public module of that name is
+           not used. The signing target comes from DEADLOAD_SIGN_ACCOUNT, DEADLOAD_SIGN_ENDPOINT
+           and DEADLOAD_SIGN_PROFILE when set, else from the kit's own AZURE_TRUSTED_SIGNING_*
            settings. Otherwise, or with -NoSign, it says UNSIGNED development build. This
            script never reads, prints or passes a credential.
-        6. Runs choco pack into <OutputPath> when choco is on PATH.
-        7. With -Release only: copies the release assets into <OutputPath>\release
-           (deadload.<v>.nupkg, DeadLoad-PolicyTemplates-<v>.zip, the signed
-           Measure-AutodeskFootprint.ps1, an UNSIGNED.txt marker when not signed) and writes
-           SHA256SUMS.txt.
+        6. Setup EXE: the signed payload and install module go into the setup package, which
+           is zipped into packaging\setup\DeadLoad-Setup.ps1 and compiled with ps2exe into
+           <OutputPath>\DeadLoad-<v>-Setup.exe (console, x64, requireAdministrator, version
+           resource <v>.0); the EXE is then signed and verified like the rest.
+        7. Runs choco pack into <OutputPath> when choco is on PATH.
+        8. With -Release only: copies the release assets into <OutputPath>\release
+           (DeadLoad-<v>-Setup.exe, deadload.<v>.nupkg, DeadLoad-PolicyTemplates-<v>.zip, the
+           signed Measure-AutodeskFootprint.ps1, an UNSIGNED.txt marker when not signed) and
+           writes SHA256SUMS.txt.
 
-        Returns one summary object: Version, Signed, FileCount, StagePath, Package, Missing,
-        Commit (-Release only) and ReleasePath (-Release only).
+        Returns one summary object: Version, Signed, FileCount, StagePath, Package, Setup,
+        Missing, Commit (-Release only) and ReleasePath (-Release only).
         Runs under PowerShell 7; also under Windows PowerShell 5.1 where the tools allow.
 
     .PARAMETER Configuration
@@ -56,13 +66,15 @@
         project exists). The installer then leaves the tray out.
 
     .PARAMETER StageOnly
-        Stop after staging: no signing, no package.
+        Stop after staging: no signing, no packages (neither the .nupkg nor the setup EXE, so no
+        download either).
 
     .PARAMETER Release
         Release build (used by .github/workflows/release.yml): refuses a dirty working tree
         and a HEAD that is not tagged v<ModuleVersion>, needs the tray and choco, stamps the
         commit into the tray (InformationalVersion <v>+<commit>) and into build.json at the
-        payload root, and writes the release assets with SHA256SUMS.txt.
+        payload root, and writes the release assets (the setup EXE included) with
+        SHA256SUMS.txt.
 
     .EXAMPLE
         pwsh -NoProfile -File build\Build.ps1 -NoSign -SkipTray -StageOnly
@@ -86,6 +98,7 @@ if (-not $OutputPath) { $OutputPath = Join-Path $repoRoot 'out' }
 # Against the PowerShell location, not the process directory GetFullPath would use.
 $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 $packagingRoot = Join-Path $repoRoot 'packaging\chocolatey'
+$installModule = Join-Path $repoRoot 'packaging\shared\DeadLoad.Install.psm1'
 $nuspecPath = Join-Path $packagingRoot 'deadload.nuspec'
 $engineSource = Join-Path $repoRoot 'src\engine'
 $trayProject = Join-Path $repoRoot 'src\tray\DeadLoadTray.csproj'
@@ -93,9 +106,12 @@ $admxGenerator = Join-Path $PSScriptRoot 'New-DeadLoadAdmx.ps1'
 $stage = Join-Path $OutputPath 'stage'
 $pack = Join-Path $OutputPath 'pack'
 $trayBuild = Join-Path $OutputPath 'tray'
+$setupWork = Join-Path $OutputPath 'setup'
+$setupPackage = Join-Path $setupWork 'package'
 $signableExtensions = @('.ps1', '.psm1', '.psd1', '.exe', '.dll')
 
-Import-Module (Join-Path $packagingRoot 'tools\DeadLoad.Install.psm1') -Force
+Import-Module $installModule -Force
+Import-Module (Join-Path $PSScriptRoot 'DeadLoadSetup.psm1') -Force
 
 function Get-DLBuildFiles
 {
@@ -246,13 +262,15 @@ foreach ($file in $stagedFiles) { Write-Host ('  {0}' -f $file.Substring($stage.
 if ($StageOnly)
 {
     Write-Host 'Stopped after staging (-StageOnly): not signed, not packed.'
-    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Missing = @($missing); Commit = $commit; ReleasePath = $null }
+    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Setup = $null; Missing = @($missing); Commit = $commit; ReleasePath = $null }
 }
 
-# 4. Package working copy: the nuspec, the Chocolatey scripts and the stage as tools\payload.
+# 4. Package working copies. Chocolatey: the nuspec, the Chocolatey scripts, the shared install
+#    module and the stage as tools\payload.
 Reset-DLBuildFolder -Path $pack
 [System.IO.File]::Copy($nuspecPath, (Join-Path $pack 'deadload.nuspec'), $true)
 Copy-DLTree -Source (Join-Path $packagingRoot 'tools') -Destination (Join-Path $pack 'tools')
+[System.IO.File]::Copy($installModule, (Join-Path $pack 'tools\DeadLoad.Install.psm1'), $true)
 $payload = Join-Path $pack 'tools\payload'
 Copy-DLTree -Source $stage -Destination $payload
 # Chocolatey shims every exe in a package onto PATH unless a <name>.exe.ignore sits beside it;
@@ -262,9 +280,47 @@ foreach ($exe in @(Get-DLBuildFiles -Path $payload | Where-Object { $_ -like '*.
     [System.IO.File]::WriteAllText(($exe + '.ignore'), '')
 }
 
-# 5. Sign and verify.
+# Setup: the PSADT package without payload yet, after the pinned tools are in hand (fails fast,
+# before anything is signed).
+$setupLock = Get-DLSetupLock
+Import-DLPs2exe -Lock $setupLock
+$toolkitArchive = Get-DLToolkitArchive -Lock $setupLock
+Reset-DLBuildFolder -Path $setupWork
+New-DLSetupPackage -Path $setupPackage -Lock $setupLock -ToolkitArchive $toolkitArchive
+
+# 5. Sign and verify. The setup's own scripts are signed here with the Chocolatey package; the
+#    payload and install module it embeds are the copies signed in pack\tools.
 $signed = $false
 $signable = @(Get-DLBuildFiles -Path (Join-Path $pack 'tools') | Where-Object { $signableExtensions -contains [System.IO.Path]::GetExtension($_).ToLowerInvariant() })
+$signable += @((Join-Path $setupPackage 'Invoke-AppDeployToolkit.ps1'), (Join-Path $setupPackage 'Config\config.psd1'))
+$subjects = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+function Invoke-DLSignAndVerify
+{
+    # Signs each file once with the kit, then verifies each twice (the kit's
+    # Test-TrustedSigningSignature, and Get-AuthenticodeSignature Valid with a timestamp); every
+    # signer subject goes into $subjects, which must hold exactly one for the whole build.
+    param ([Parameter(Mandatory)] [string[]]$Path)
+
+    Write-Host ('Signing {0} files.' -f $Path.Count)
+    foreach ($file in $Path) { [void](Invoke-TrustedSigning -Path $file) }
+    $failures = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($file in $Path)
+    {
+        try { [void]$subjects.Add([string](Test-TrustedSigningSignature -Path $file)) }
+        catch { $failures.Add(('{0}: {1}' -f $file, $_.Exception.Message)); continue }
+        $signature = Get-AuthenticodeSignature -FilePath $file
+        if ($signature.Status -ne 'Valid') { $failures.Add(('{0}: Get-AuthenticodeSignature {1}' -f $file, $signature.Status)) }
+        # Artifact Signing leaf certificates last about three days; without a countersignature
+        # every signature stops validating after that (REL-06).
+        elseif (-not $signature.TimeStamperCertificate) { $failures.Add(('{0}: no timestamp' -f $file)) }
+        else { [void]$subjects.Add([string]$signature.SignerCertificate.Subject) }
+    }
+    if ($subjects.Count -gt 1) { $failures.Add(('More than one signer subject: {0}' -f (@($subjects) -join ' | '))) }
+    if ($failures.Count -gt 0) { throw ("Signature verification failed:`n  " + ($failures -join "`n  ")) }
+    Write-Host ('Signed and verified {0} files; signer {1}.' -f $Path.Count, (@($subjects) -join ''))
+}
+
 $signingReady = $false
 if ($NoSign)
 {
@@ -319,33 +375,22 @@ else
 
 if ($signingReady)
 {
-    Write-Host ('Signing {0} files.' -f $signable.Count)
-    foreach ($file in $signable) { [void](Invoke-TrustedSigning -Path $file) }
-
-    $subjects = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
-    $failures = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($file in $signable)
-    {
-        try { [void]$subjects.Add([string](Test-TrustedSigningSignature -Path $file)) }
-        catch { $failures.Add(('{0}: {1}' -f $file, $_.Exception.Message)); continue }
-        $signature = Get-AuthenticodeSignature -FilePath $file
-        if ($signature.Status -ne 'Valid') { $failures.Add(('{0}: Get-AuthenticodeSignature {1}' -f $file, $signature.Status)) }
-        # Artifact Signing leaf certificates last about three days; without a countersignature
-        # every signature stops validating after that (REL-06).
-        elseif (-not $signature.TimeStamperCertificate) { $failures.Add(('{0}: no timestamp' -f $file)) }
-        else { [void]$subjects.Add([string]$signature.SignerCertificate.Subject) }
-    }
-    if ($subjects.Count -gt 1) { $failures.Add(('More than one signer subject: {0}' -f (@($subjects) -join ' | '))) }
-    if ($failures.Count -gt 0) { throw ("Signature verification failed:`n  " + ($failures -join "`n  ")) }
+    Invoke-DLSignAndVerify -Path $signable
     $signed = $true
-    Write-Host ('Signed and verified {0} files; signer {1}.' -f $signable.Count, (@($subjects) -join ''))
 }
 else
 {
     Write-Warning 'UNSIGNED development build: not for deployment (FR-22 requires every script and binary signed; AllSigned refuses it).'
 }
 
-# 6. Pack.
+# 6. Setup EXE from the signed files, then signed itself.
+Copy-DLTree -Source $payload -Destination (Join-Path $setupPackage 'Files')
+[System.IO.File]::Copy((Join-Path $pack 'tools\DeadLoad.Install.psm1'), (Join-Path $setupPackage 'SupportFiles\DeadLoad.Install.psm1'), $true)
+$setupFile = New-DLSetupExe -PackagePath $setupPackage -WorkPath $setupWork -OutputFile (Join-Path $OutputPath ('DeadLoad-{0}-Setup.exe' -f $version)) -Version $version
+if ($signingReady) { Invoke-DLSignAndVerify -Path @($setupFile) }
+Write-Host ('Setup: {0}' -f $setupFile)
+
+# 7. Pack.
 $packageFile = $null
 $choco = Get-Command -Name choco -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($choco)
@@ -360,7 +405,7 @@ else
     Write-Warning ('choco is not on PATH; the package folder is ready at {0} but no .nupkg was made.' -f $pack)
 }
 
-# 7. Release assets and checksums.
+# 8. Release assets and checksums.
 $releaseFolder = $null
 if ($Release)
 {
@@ -368,6 +413,7 @@ if ($Release)
     $releaseFolder = Join-Path $OutputPath 'release'
     Reset-DLBuildFolder -Path $releaseFolder
     [System.IO.File]::Copy($packageFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($packageFile))), $true)
+    [System.IO.File]::Copy($setupFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($setupFile))), $true)
     # The probe as signed in the package, so the release asset and the installed copy match.
     $signedProbe = Join-Path $payload 'tools\Measure-AutodeskFootprint.ps1'
     if (-not (Test-Path -LiteralPath $signedProbe)) { throw 'The package carries no tools\Measure-AutodeskFootprint.ps1.' }
@@ -390,7 +436,7 @@ if ($Release)
 }
 
 $packFiles = @(Get-DLBuildFiles -Path $pack)
-Write-Host ('Summary: version {0}; signed {1}; {2} files; package {3}' -f $version, $(if ($signed) { 'yes' } else { 'no' }), $packFiles.Count, $(if ($packageFile) { $packageFile } else { '(none)' }))
+Write-Host ('Summary: version {0}; signed {1}; {2} files; package {3}; setup {4}' -f $version, $(if ($signed) { 'yes' } else { 'no' }), $packFiles.Count, $(if ($packageFile) { $packageFile } else { '(none)' }), $setupFile)
 if ($missing.Count -gt 0) { Write-Host ('Missing from this build: {0}' -f ($missing -join ', ')) }
 
-[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Missing = @($missing); Commit = $commit; ReleasePath = $releaseFolder }
+[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Setup = $setupFile; Missing = @($missing); Commit = $commit; ReleasePath = $releaseFolder }

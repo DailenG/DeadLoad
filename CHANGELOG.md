@@ -55,8 +55,17 @@ The first release. DeadLoad 0.1.0 was never published.
   Skipped with its own report. A user's own cleanup has its own lock and neither blocks nor waits
   for the machine's runs.
 - Each policy in the administrative templates states the DeadLoad version that first reads it.
-- Releases: signed GitHub Releases built from a version tag (Chocolatey package, policy templates
-  zip, diagnostic probe, checksums); one version number for every artifact.
+- Releases: signed GitHub Releases built from a version tag (setup EXE, Chocolatey package, policy
+  templates zip, diagnostic probe, checksums); one version number for every artifact.
+- Single-file installer `DeadLoad-<version>-Setup.exe`, built on PSAppDeployToolkit: double-click
+  for a guided setup, or run it silently from RMM tools, Intune or scripts with PSAppDeployToolkit
+  exit codes. Arguments `-DeploymentType Install|Uninstall|Repair`, `-DeployMode`,
+  `-ReportOnly 1|0`, `-NoTray`, `-InstallAdmxLocally`, `-PurgeData`.
+- Interactive installs ask whether DeadLoad starts in report-only mode (recommended) or cleans up
+  on its schedule, and close and restart the tray.
+- The setup adds DeadLoad to Apps and features, with interactive and quiet uninstall commands.
+- Third-party notices for PSAppDeployToolkit (LGPL-3.0) and PS2EXE (MS-PL), which the setup EXE
+  contains.
 - Project management: roadmap, release checklist and versioning policy, issue forms (bug report,
   AutoCAD / Civil 3D feedback, feature request, question, release checklist), contributing guide,
   security policy with private vulnerability reporting, continuous integration on Windows

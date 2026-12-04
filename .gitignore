@@ -1,5 +1,7 @@
 # Build and test output
 out/
+# Pinned build downloads (PSAppDeployToolkit, ps2exe; build/setup.lock.psd1)
+build/cache/
 bin/
 obj/
 *.nupkg

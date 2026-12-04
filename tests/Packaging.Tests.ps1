@@ -7,7 +7,7 @@ BeforeAll {
     $script:RepoRoot = Split-Path -Path $PSScriptRoot -Parent
     $script:Packaging = Join-Path $script:RepoRoot 'packaging\chocolatey'
     Import-Module (Join-Path $PSScriptRoot 'TestHelpers.psm1') -Force
-    Import-Module (Join-Path $script:Packaging 'tools\DeadLoad.Install.psm1') -Force
+    Import-Module (Join-Path $script:RepoRoot 'packaging\shared\DeadLoad.Install.psm1') -Force
     $script:InstallModule = Get-Module DeadLoad.Install
     $script:LegacyCode = '{DCD33BCE-C996-4E9B-9044-B77CCCB33EAD}'
 
@@ -528,14 +528,20 @@ Describe 'Package and build scripts, static checks' {
 
     BeforeDiscovery {
         $repo = Split-Path -Path $PSScriptRoot -Parent
+        $buildFiles = @(
+            @{ Path = (Join-Path $repo 'build\Build.ps1'); Name = 'Build.ps1' }
+            @{ Path = (Join-Path $repo 'build\DeadLoadSetup.psm1'); Name = 'DeadLoadSetup.psm1' }
+            @{ Path = (Join-Path $repo 'build\setup.lock.psd1'); Name = 'setup.lock.psd1' }
+            Get-ChildItem -LiteralPath (Join-Path $repo 'tests\Sandbox') -File -Filter '*.ps1' | ForEach-Object { @{ Path = $_.FullName; Name = $_.Name } }
+        )
         $script:ScriptCases = @(
             # By extension: -Include beside -LiteralPath filters nothing on Windows PowerShell 5.1.
             Get-ChildItem -LiteralPath (Join-Path $repo 'packaging') -Recurse -File | Where-Object { @('.ps1', '.psm1', '.psd1') -contains $_.Extension } | ForEach-Object { @{ Path = $_.FullName; Name = $_.Name } }
-            @{ Path = (Join-Path $repo 'build\Build.ps1'); Name = 'Build.ps1' }
+            $buildFiles
         )
         $script:TextCases = @(
             Get-ChildItem -LiteralPath (Join-Path $repo 'packaging') -Recurse -File | ForEach-Object { @{ Path = $_.FullName; Name = $_.Name } }
-            @{ Path = (Join-Path $repo 'build\Build.ps1'); Name = 'Build.ps1' }
+            $buildFiles
             @{ Path = (Join-Path $repo 'docs\OPERATIONS.md'); Name = 'OPERATIONS.md' }
         )
     }
@@ -601,7 +607,9 @@ Describe 'Build.ps1 -StageOnly' {
     It 'leaves the tray out with -SkipTray and makes no package' {
         [System.IO.Directory]::Exists((Join-Path $script:Stage 'tray')) | Should -BeFalse
         [System.IO.Directory]::Exists((Join-Path $script:Out 'pack')) | Should -BeFalse
+        [System.IO.Directory]::Exists((Join-Path $script:Out 'setup')) | Should -BeFalse
         @([System.IO.Directory]::GetFiles($script:Out, '*.nupkg')).Count | Should -Be 0
+        @([System.IO.Directory]::GetFiles($script:Out, '*.exe')).Count | Should -Be 0
     }
 
     It 'lists the staged files' {
