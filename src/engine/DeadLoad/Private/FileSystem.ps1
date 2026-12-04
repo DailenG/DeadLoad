@@ -136,6 +136,8 @@ function Get-DLTreeFile
 
     while ($stack.Count -gt 0)
     {
+        # SR-4: a scan stops at the time budget; once the deadline passes Test-DLBudget refuses every action, so a cut-short tree is never acted on.
+        if ($Run -and -not (Test-DLTimeLeft -Run $Run -Category $Category -Path $Root.FullName)) { break }
         $directory = $stack.Pop()
         foreach ($entry in (Get-DLChildEntry -Directory $directory -Run $Run -Category $Category))
         {
@@ -282,12 +284,20 @@ function Test-DLFileLocked
     }
 }
 
+function Invoke-DLActHook
+{
+    # Test seam between the last check and the act (ENG-01): the swap tests mock it to replace
+    # a folder with a junction at the worst moment. Does nothing in a real run.
+    param ([string]$Stage, [string]$Path)
+}
+
 function Remove-DLFile
 {
     <#
         .SYNOPSIS
-            The deletion primitive (ARCHITECTURE section 8): re-check, then delete one file
-            by full path. Never recursive, never a directory, never a reparse point.
+            The deletion primitive (ARCHITECTURE section 8): re-check by path, then open the
+            file by handle under the held folder chain (ENG-01), re-check by handle and delete
+            through that handle. Never recursive, never a directory, never a reparse point.
 
         .OUTPUTS
             Status (Deleted, Skipped, Failed, WhatIf), Reason, Bytes (confirmed freed).
@@ -296,7 +306,10 @@ function Remove-DLFile
     param
     (
         [Parameter(Mandatory)] [pscustomobject]$Snapshot,
-        [Parameter(Mandatory)] [string]$GroupRoot
+        [Parameter(Mandatory)] [string]$GroupRoot,
+        [string]$Anchor,
+        # Held folders the caller already opened (every file of one folder item shares them).
+        [object]$Tree
     )
 
     $reason = Test-DLFileUnchanged -Snapshot $Snapshot -GroupRoot $GroupRoot
@@ -307,23 +320,32 @@ function Remove-DLFile
         return [pscustomobject]@{ Status = 'WhatIf'; Reason = 'WhatIf'; Bytes = [int64]0 }
     }
 
+    Invoke-DLActHook -Stage 'DeleteFile' -Path $Snapshot.Path
+    $ownTree = $null
+    $handle = $null
     try
     {
-        $file = New-Object System.IO.FileInfo $Snapshot.Path
-        if (($file.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0)
+        if (-not $Tree)
         {
-            $file.Attributes = $file.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+            $ownTree = New-DLSafeTree -Root $GroupRoot -Anchor $Anchor
+            $Tree = $ownTree
         }
-        [System.IO.File]::Delete($Snapshot.Path)
+        # No sharing: any other open handle (Revit's on a live journal) makes this Locked.
+        $handle = $Tree.OpenFile($Snapshot.Path, [DeadLoad.Native.SafeTree]::AccessDelete, [DeadLoad.Native.SafeTree]::ShareNone)
+        $reason = Test-DLHandleSnapshot -Handle $handle -Snapshot $Snapshot
+        if ($reason) { return [pscustomobject]@{ Status = 'Skipped'; Reason = $reason; Bytes = [int64]0 } }
+        [DeadLoad.Native.SafeTree]::Delete($handle)
     }
     catch
     {
+        $reason = Get-DLSafeReason -ErrorRecord $_
+        if ($reason) { return [pscustomobject]@{ Status = 'Skipped'; Reason = $reason; Bytes = [int64]0 } }
         return [pscustomobject]@{ Status = 'Failed'; Reason = $_.Exception.Message; Bytes = [int64]0 }
     }
-
-    if ([System.IO.File]::Exists($Snapshot.Path))
+    finally
     {
-        return [pscustomobject]@{ Status = 'Failed'; Reason = 'still present after delete'; Bytes = [int64]0 }
+        if ($handle) { $handle.Dispose() }
+        if ($ownTree) { $ownTree.Dispose() }
     }
     return [pscustomobject]@{ Status = 'Deleted'; Reason = $null; Bytes = $Snapshot.Length }
 }
@@ -333,44 +355,61 @@ function Remove-DLEmptyDirectory
     <#
         .SYNOPSIS
             Removes directories that are empty, deepest first, one at a time and never
-            recursively. Directories outside or equal to the stop root are left alone.
+            recursively, each by handle under the held folder chain (ENG-01). Directories
+            outside or equal to the stop root are left alone.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Low')]
     param
     (
         [string[]]$Path,
         [Parameter(Mandatory)] [string]$StopRoot,
-        [switch]$IncludeStopRoot
+        [switch]$IncludeStopRoot,
+        [string]$Anchor,
+        [object]$Tree
     )
 
     $removed = 0
+    $ownTree = $null
     $ordered = @($Path | Where-Object { $_ } | Sort-Object -Unique | Sort-Object -Property { $_.Length } -Descending)
-    foreach ($candidate in $ordered)
+    try
     {
-        $full = ConvertTo-DLFullPath -Path $candidate
-        $isRoot = $full.Equals((ConvertTo-DLFullPath -Path $StopRoot), [System.StringComparison]::OrdinalIgnoreCase)
-        if ($isRoot -and -not $IncludeStopRoot) { continue }
-        if (-not (Test-DLPathUnder -Path $full -Parent $StopRoot)) { continue }
-
-        $directory = New-Object System.IO.DirectoryInfo $full
-        if (-not $directory.Exists) { continue }
-        if (Test-DLReparsePoint -Item $directory) { continue }
-        $entries = @()
-        try { $entries = @($directory.GetFileSystemInfos()) } catch { continue }
-        if ($entries.Count -gt 0) { continue }
-
-        if ($PSCmdlet.ShouldProcess($full, 'Remove empty directory'))
+        foreach ($candidate in $ordered)
         {
-            try
+            $full = ConvertTo-DLFullPath -Path $candidate
+            $isRoot = $full.Equals((ConvertTo-DLFullPath -Path $StopRoot), [System.StringComparison]::OrdinalIgnoreCase)
+            if ($isRoot -and -not $IncludeStopRoot) { continue }
+            if (-not (Test-DLPathUnder -Path $full -Parent $StopRoot)) { continue }
+
+            $directory = New-Object System.IO.DirectoryInfo $full
+            if (-not $directory.Exists) { continue }
+            if (Test-DLReparsePoint -Item $directory) { continue }
+            $entries = @()
+            try { $entries = @($directory.GetFileSystemInfos()) } catch { continue }
+            if ($entries.Count -gt 0) { continue }
+
+            Invoke-DLActHook -Stage 'DeleteDirectory' -Path $full
+            if ($PSCmdlet.ShouldProcess($full, 'Remove empty directory'))
             {
-                [System.IO.Directory]::Delete($full, $false)
-                $removed++
-            }
-            catch
-            {
-                Write-Verbose ('Directory not removed: {0}' -f $_.Exception.Message)
+                try
+                {
+                    if (-not $Tree)
+                    {
+                        $ownTree = New-DLSafeTree -Root $StopRoot -Anchor $Anchor
+                        $Tree = $ownTree
+                    }
+                    # The file system refuses a folder that gained an entry since the listing.
+                    if ($Tree.RemoveDirectory($full)) { $removed++ }
+                }
+                catch
+                {
+                    Write-Verbose ('Directory not removed: {0}' -f $_.Exception.Message)
+                }
             }
         }
+    }
+    finally
+    {
+        if ($ownTree) { $ownTree.Dispose() }
     }
     return $removed
 }

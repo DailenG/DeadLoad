@@ -465,7 +465,8 @@ function Remove-DLTouchedDirectory
             $current = Split-Path -Path $current -Parent
         }
     }
-    [void](Remove-DLEmptyDirectory -Path (ConvertTo-DLArray -Value $all) -StopRoot $Group.Path -Confirm:$false -WhatIf:$false)
+    # The anchor lets the sweep hold the whole folder chain from the profile (or volume root) down.
+    [void](Remove-DLEmptyDirectory -Path (ConvertTo-DLArray -Value $all) -StopRoot $Group.Path -Anchor $Group.Anchor -Confirm:$false -WhatIf:$false)
 }
 
 function Test-DLInstallSource

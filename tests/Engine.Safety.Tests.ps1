@@ -253,8 +253,9 @@ Describe 'Phase 1 safety and retention' {
         foreach ($age in $ages) { New-DLTestFile -Path (Join-Path $root ('f{0}' -f $age)) -Bytes 1MB -ModifiedDaysAgo $age | Out-Null }
         $definition = New-DLTestDefinition -Settings @{ KeepNewest = 1; MinAgeHours = 48; ProtectNewest = 4; PressureEnabled = 1; PressureTier = 1; PressureAgeDays = 0 }
         $script:volumeFreeBase = 1MB
-        $script:volumeTracked = $script:sb.Root
-        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:sb.Root
+        # Only the profiles: the run's own log in the data folder grows while it runs.
+        $script:volumeTracked = Join-Path $script:sb.Root 'Users'
+        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:volumeTracked
 
         $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Definitions @($definition) -Pressure @{ FloorPercent = 50; TargetPercent = 90 })
 
@@ -289,8 +290,8 @@ Describe 'Phase 1 safety and retention' {
             (New-DLTestDefinition -Id 'test.tier1' -Root '{LocalAppData}\P1\*' -Settings @{ RoutineAction = 'None'; PressureEnabled = 1; PressureTier = 1; PressureAgeDays = 1 })
         )
         $script:volumeFreeBase = 10MB
-        $script:volumeTracked = $script:sb.Root
-        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:sb.Root
+        $script:volumeTracked = Join-Path $script:sb.Root 'Users'
+        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:volumeTracked
 
         $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Definitions $definitions -Pressure @{ FloorPercent = 12; TargetPercent = 14 })
 
@@ -305,8 +306,8 @@ Describe 'Phase 1 safety and retention' {
         foreach ($age in 10, 20) { New-DLTestFile -Path (Join-Path $tier1 ('a{0}' -f $age)) -Bytes 1MB -ModifiedDaysAgo $age | Out-Null }
         $definitions = @((New-DLTestDefinition -Id 'test.tier1' -Root '{LocalAppData}\P1\*' -Settings @{ RoutineAction = 'None'; PressureEnabled = 1; PressureTier = 1; PressureAgeDays = 1 }))
         $script:volumeFreeBase = 10MB
-        $script:volumeTracked = $script:sb.Root
-        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:sb.Root
+        $script:volumeTracked = Join-Path $script:sb.Root 'Users'
+        $script:volumeTrackedInitial = Get-DLTestTreeBytes -Path $script:volumeTracked
 
         $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Definitions $definitions -Pressure @{ FloorPercent = 12; TargetPercent = 50 })
 
@@ -367,17 +368,12 @@ Describe 'Phase 1 safety and retention' {
     It '1.14 keeps the original when the archive entry fails verification' {
         $journals = Join-Path $script:sb.Alice 'AppData\Local\Autodesk\Revit\Autodesk Revit 2026\Journals'
         $file = New-DLTestFile -Path (Join-Path $journals 'journal.0001.txt') -Bytes 4096 -ModifiedDaysAgo 10
+        # A corrupt entry: three bytes instead of the journal.
         Mock -ModuleName DeadLoad Add-DLArchiveEntry {
-            [void][System.IO.Directory]::CreateDirectory((Split-Path $ArchivePath -Parent))
-            $zip = [System.IO.Compression.ZipFile]::Open($ArchivePath, 'Update')
-            try
-            {
-                $stream = $zip.CreateEntry($EntryName).Open()
-                $stream.Write([byte[]](1, 2, 3), 0, 3)
-                $stream.Dispose()
-            }
-            finally { $zip.Dispose() }
-            [pscustomobject]@{ EntryName = $EntryName; GrowthBytes = 3 }
+            $stream = $Archive.CreateEntry($EntryName).Open()
+            $stream.Write([byte[]](1, 2, 3), 0, 3)
+            $stream.Dispose()
+            $EntryName
         }
 
         $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Categories @{ 'revit.journals' = @{ ProtectNewest = 0; MinAgeHours = 0 } })
@@ -385,6 +381,74 @@ Describe 'Phase 1 safety and retention' {
         Test-Path -LiteralPath $file.FullName | Should -BeTrue
         @($summary[0].Failures | Where-Object { $_.Message -match 'verification' }).Count | Should -Be 1
         $summary[0].Totals.CompressedCount | Should -Be 0
+        # The unverified archive never replaced anything and its temp file is gone.
+        @(Get-ChildItem -LiteralPath (Join-Path $journals 'Archive') -Force).Count | Should -Be 0
+    }
+
+    It 'ENG-02 keeps the previous archive and the original when a compress is interrupted mid-write' {
+        $journals = Join-Path $script:sb.Alice 'AppData\Local\Autodesk\Revit\Autodesk Revit 2026\Journals'
+        $file = New-DLTestFile -Path (Join-Path $journals 'journal.0002.txt') -Bytes 8192 -ModifiedDaysAgo 10
+        $archive = Join-Path $journals ('Archive\journals-{0}.zip' -f $file.LastWriteTimeUtc.ToLocalTime().ToString('yyyy-MM'))
+        [void][System.IO.Directory]::CreateDirectory((Split-Path $archive -Parent))
+        $zip = [System.IO.Compression.ZipFile]::Open($archive, 'Create')
+        try { $writer = New-Object System.IO.StreamWriter ($zip.CreateEntry('journal.0001.txt').Open()); $writer.Write('earlier journal'); $writer.Dispose() }
+        finally { $zip.Dispose() }
+        $before = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+        # The run dies halfway through writing the new entry.
+        Mock -ModuleName DeadLoad Add-DLArchiveEntry {
+            $stream = $Archive.CreateEntry($EntryName).Open()
+            $buffer = New-Object byte[] 1000
+            [void]$Source.Read($buffer, 0, $buffer.Length)
+            $stream.Write($buffer, 0, $buffer.Length)
+            throw 'simulated interruption'
+        }
+
+        $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Categories @{ 'revit.journals' = @{ ProtectNewest = 0; MinAgeHours = 0 } })
+
+        Test-Path -LiteralPath $file.FullName | Should -BeTrue
+        (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash | Should -Be $before
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+        try
+        {
+            @($zip.Entries | ForEach-Object FullName) -join ',' | Should -Be 'journal.0001.txt'
+            $reader = New-Object System.IO.StreamReader ($zip.GetEntry('journal.0001.txt').Open())
+            try { $reader.ReadToEnd() | Should -Be 'earlier journal' } finally { $reader.Dispose() }
+        }
+        finally { $zip.Dispose() }
+        @(Get-ChildItem -LiteralPath (Split-Path $archive -Parent) -Filter '*.deadload.tmp' -Force).Count | Should -Be 0
+        $summary[0].Totals.CompressedCount | Should -Be 0
+        $summary[0].Totals.FailedCount | Should -Be 1
+    }
+
+    It 'ENG-02 discards the temp file a killed run left and keeps every earlier entry' {
+        $journals = Join-Path $script:sb.Alice 'AppData\Local\Autodesk\Revit\Autodesk Revit 2026\Journals'
+        $file = New-DLTestFile -Path (Join-Path $journals 'journal.0002.txt') -Bytes 8192 -ModifiedDaysAgo 10
+        $expected = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        $archive = Join-Path $journals ('Archive\journals-{0}.zip' -f $file.LastWriteTimeUtc.ToLocalTime().ToString('yyyy-MM'))
+        [void][System.IO.Directory]::CreateDirectory((Split-Path $archive -Parent))
+        $zip = [System.IO.Compression.ZipFile]::Open($archive, 'Create')
+        try { $writer = New-Object System.IO.StreamWriter ($zip.CreateEntry('journal.0001.txt').Open()); $writer.Write('earlier journal'); $writer.Dispose() }
+        finally { $zip.Dispose() }
+        # What a run killed mid-write leaves: a truncated copy beside the untouched archive.
+        [System.IO.File]::WriteAllBytes($archive + '.deadload.tmp', [byte[]](0x50, 0x4B, 3, 4, 20, 0))
+
+        $summary = Invoke-DLTestRun -Configuration (New-DLTestConfiguration -Categories @{ 'revit.journals' = @{ ProtectNewest = 0; MinAgeHours = 0 } })
+
+        Test-Path -LiteralPath $file.FullName | Should -BeFalse
+        Test-Path -LiteralPath ($archive + '.deadload.tmp') | Should -BeFalse
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+        try
+        {
+            @($zip.Entries | ForEach-Object FullName | Sort-Object) -join ',' | Should -Be 'journal.0001.txt,journal.0002.txt'
+            $reader = New-Object System.IO.StreamReader ($zip.GetEntry('journal.0001.txt').Open())
+            try { $reader.ReadToEnd() | Should -Be 'earlier journal' } finally { $reader.Dispose() }
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $entry = $zip.GetEntry('journal.0002.txt').Open()
+            try { [System.BitConverter]::ToString($sha.ComputeHash($entry)).Replace('-', '') | Should -Be $expected } finally { $entry.Dispose(); $sha.Dispose() }
+        }
+        finally { $zip.Dispose() }
+        $summary[0].Totals.CompressedCount | Should -Be 1
+        $summary[0].Totals.FailedCount | Should -Be 0
     }
 
     It '1.15 copies and moves to a local destination, verified and idempotent (<Action>)' -ForEach @(

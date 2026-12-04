@@ -267,10 +267,22 @@ Guarded processes (per profile owner): `Revit`, `RevitWorker`, `acad`, `AcCoreCo
   skipped and reported (3001), never followed, never deleted. Before a root is used, every path
   component from the profile directory (or volume root) down to the root is checked the same
   way; one reparse component disqualifies the root.
-- **Deletion primitive.** Files are deleted by full path (`[IO.File]::Delete`) after re-checking:
-  still exists, not a reparse point, attributes unchanged, activity not newer than at scan time,
-  and an exclusive open succeeds (else `Locked`). Directories are removed only when empty,
-  deepest first, non-recursively. `Remove-Item -Recurse` is never used.
+- **Privileged acts by handle (D32).** Every delete, write, rename and folder creation inside a
+  group goes through `SafeTree` (`Private/NativeFileSystem.ps1`, compiled with `Add-Type` at module
+  load). It opens each folder from the group's anchor (the profile folder, or the volume root for
+  machine paths) down to the target, each name relative to the held folder above it, never
+  following a reparse point; checks each folder by handle (not a reparse point, a folder, its real
+  location directly under its held parent); and holds the chain without delete sharing until the
+  act ends, so no folder in it can be renamed, deleted or replaced. The target is opened relative
+  to its held folder and checked again by handle against the scan (size, write and create times,
+  attributes; one name only when its content is read), then acted on through that handle: files
+  are deleted with a POSIX disposition (classic as a fallback), folders are removed only when the
+  file system reports them empty, new files are created with create-new, replacements are a rename
+  by handle. The path checks before this (exists, not a reparse point, unchanged, exclusive open,
+  else `Locked`) remain a first filter that names the reason. Any refusal at handle time is a skip
+  (`Reparse`, `Changed`, `Missing`, `Locked`, `OutsideAnchor`), never an act. Directories are
+  removed only when empty, deepest first; `Remove-Item -Recurse` is never used. Copy and Move
+  destinations are admin-configured and created by path: a destination must not be user-writable.
 - **Process guard.** Owner SIDs of running processes (`Win32_Process.GetOwnerSid`) are mapped to
   profiles. A profile whose owner runs a guarded process is skipped for guarded categories; the
   check is refreshed before each group is acted on.
@@ -285,8 +297,8 @@ Guarded processes (per profile owner): `Revit`, `RevitWorker`, `acad`, `AcCoreCo
 | Action | Behavior |
 |---|---|
 | Delete | Section 8 primitive. Freed bytes are measured from confirmed deletions. |
-| Compress | Append the file to the group archive (`ArchivePath` template, default `{Root}\Archive\journals-{yyyy}-{MM}.zip` by item month). Entry name collisions get a timestamp suffix. Close, reopen read-only, compare entry length and SHA-256 with the source, then delete the source. Freed bytes = source size minus archive growth. Uses `System.IO.Compression` (available on 5.1). |
-| Copy | Copy to `Destination` (tokens `{Computer}`, `{User}`, `{Category}`, `{Version}`, relative path preserved); verify length and SHA-256; source kept. Idempotent: an identical destination file is a no-op. |
+| Compress | Copy the month's archive (`ArchivePath` template, default `{Root}\Archive\journals-{yyyy}-{MM}.zip` by item month) to `<archive>.deadload.tmp` beside it, add the entry there (a timestamp suffix on a name collision), flush it to disk, reread it and compare entry length and SHA-256 with the source, then rename the temp file over the archive by handle in one atomic step. Only then delete the source, through the handle that has held it exclusively since the check. An interrupted run leaves the old or the new archive, never a damaged one; a leftover temp file is removed by the next compress, and a journal whose deletion was interrupted is archived again under a timestamped name. Freed bytes = source size minus archive growth. Uses `System.IO.Compression` (available on 5.1). |
+| Copy | Copy to `Destination` (tokens `{Computer}`, `{User}`, `{Category}`, `{Version}`, relative path preserved), reading the source by handle (a file with more than one name is refused); verify length and SHA-256; source kept. Idempotent: an identical destination file is a no-op. |
 | Move | Copy, verify, then the Delete primitive on the source. |
 
 ## 10. Monitoring contract
