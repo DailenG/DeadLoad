@@ -139,15 +139,37 @@ Application log, source `DeadLoad`:
 | 3001 | Warning | Items skipped (reparse, locked, process, changed) |
 | 3002 | Warning | Configuration value or custom target rejected |
 | 3003 | Error | Integrity check failed; run refused |
+| 3004 | Error | Previous run did not finish (task time limit, restart or crash): its run id, mode, start time and log path |
 | 4000 | Info | OnDemand run requested |
 | 4001 | Info | User temp cleanup (tray) |
 | 4002 | Info | Support bundle created (tray) |
 
-`%ProgramData%\DeadLoad\last-run.json` holds the latest summary (`Result` is Success, Partial,
-Failed, Skipped or Disabled; `EndTime` is UTC); `runs\<runId>.json` keeps each run and
-`logs\deadload-YYYYMMDD.log` the detail. An RMM monitor should alert on 1001 at Error, 2002,
-3000 and 3003, and on a `last-run.json` older than the maintenance interval. `Get-DeadLoadStatus`
-reads the same facts on the machine.
+`%ProgramData%\DeadLoad` holds the run reports (`Result` is Success, Partial, Failed, Skipped or
+Disabled; times are ISO 8601 UTC):
+
+| File | Holds |
+|---|---|
+| `last-maintenance.json` | The latest weekly Maintenance run. Alert when `Result` is not Success or Partial, or `EndTime` is older than the maintenance interval plus a day. |
+| `last-pressurecheck.json` | The latest PressureCheck (daily and on low-disk events). `Skipped`, "Free space above the floor", is the normal result. |
+| `last-ondemand.json` | The latest OnDemand run (started by a user or an administrator). |
+| `last-run.json` | The latest run of any mode, unchanged (the tray reads it). |
+| `runs\<runId>.json` | Every run, kept for `LogRetentionDays`. |
+| `logs\deadload-YYYYMMDD.log` | The detail, written line by line while the run goes. |
+
+One engine run at a time: a run that starts while another holds the run lock ends at once as
+`Skipped`, reason "Another run is in progress" (event 1001, Information), and writes only its own
+`runs\<runId>.json`; the per-mode files keep the result of the run in progress. A lock held by an
+account other than SYSTEM or an administrator fails the run instead (event 3000, exit code 1).
+
+A run stopped before its end leaves `runs\<runId>.started` and its log up to that point. The next
+run raises event 3004 and writes that run's mode file with `Result` Failed, `Reason` "Run did not
+finish; ..." and an empty `EndTime`, so an older success does not hide it. Each task stops a run
+at `TimeBudgetMinutes` plus 15 minutes; the engine stops itself at the budget first (result
+Partial, `Budget.TimeExhausted`), during the scan as well as between items.
+
+An RMM monitor should alert on 1001 at Error, 2002, 3000, 3003 and 3004, and on
+`last-maintenance.json` older than the maintenance interval or not Success/Partial.
+`Get-DeadLoadStatus` reads `last-run.json` on the machine.
 
 ## 8. Signing
 

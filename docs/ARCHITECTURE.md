@@ -319,6 +319,7 @@ logs to file only and the summary says so).
 | 3001 | Warning | Items skipped (aggregated per run: reparse, locked, process, changed) |
 | 3002 | Warning | Configuration value or custom target rejected |
 | 3003 | Error | Integrity check failed; run refused |
+| 3004 | Error | Previous run did not finish (task time limit, restart or crash): run id, mode, start time, log path |
 | 4000 | Info | OnDemand run requested |
 | 4001 | Info | User temp cleanup (tray) |
 | 4002 | Info | Support bundle created (tray) |
@@ -346,6 +347,30 @@ LogPath
 
 Paths in the report are tokenized per profile alias where they contain a user name.
 
+Report files under the data root (`%ProgramData%\DeadLoad`; a User run uses `%LOCALAPPDATA%\DeadLoad`):
+
+- `last-run.json`: the latest machine run of any mode (contract unchanged).
+- `last-maintenance.json`, `last-pressurecheck.json`, `last-ondemand.json`: the latest run of each
+  machine mode, same schema, named by the requested mode (an OnDemand run of Maintenance writes
+  `last-ondemand.json`) (D36).
+- `last-user-action.json`: the latest User run (unchanged).
+- `runs\<runId>.json`: every run. `runs\<runId>.started`: present only while that run is in progress.
+- `logs\deadload-YYYYMMDD.log`: appended and flushed line by line during the run.
+
+Run lock (D33, D37): machine modes take `Global\DeadLoad.Engine`, a User run
+`Global\DeadLoad.User.<SID>`; the lock grants SYSTEM, Administrators and its creator only. It is
+taken before the configuration is read and released after the report is written, and a run never
+waits for it. A run that finds it held ends Skipped, reason `Another run is in progress`, writes
+only `runs\<runId>.json` (LogPath empty) and leaves every other file to the holder. A lock abandoned
+by a killed holder is taken and logged. A lock held by any other owner fails the run (3000). A
+non-default data root (test seam) has its own lock name.
+
+Unfinished runs: with the lock held, every `runs\*.started` but the run's own belongs to a run that
+ended without its report. The run raises 3004 for each and writes a record to `runs\<runId>.json`
+and, for a machine mode, to `last-<mode>.json`: the summary schema with Result `Failed`, Reason
+starting `Run did not finish`, EndTime, DurationSeconds, Volume, Budget and Totals null, and empty
+lists. The marker is then deleted, so each interruption is reported once.
+
 ## 11. Scheduler
 
 Tasks in `\DeadLoad\`, all running as SYSTEM, highest privileges, action
@@ -353,9 +378,12 @@ Tasks in `\DeadLoad\`, all running as SYSTEM, highest privileges, action
 
 | Task | Triggers | Settings |
 |---|---|---|
-| Maintenance | Weekly per policy; start when available | Stop after 1 h; no battery start unless allowed; optional idle condition |
-| PressureCheck | Daily per policy; System log event 2013 (low disk) | Stop after 30 min |
-| OnDemand | none | Security descriptor grants Authenticated Users read and execute (start), not write |
+| Maintenance | Weekly per policy; start when available | Stop after `TimeBudgetMinutes` + 15 min; no battery start unless allowed; optional idle condition |
+| PressureCheck | Daily per policy; System log event 2013 (low disk) | Stop after `TimeBudgetMinutes` + 15 min |
+| OnDemand | none | Stop after `TimeBudgetMinutes` + 15 min; security descriptor grants Authenticated Users read and execute (start), not write |
+
+The time budget is part of the schedule fingerprint, so `Sync-DeadLoadSchedule` re-registers all
+three tasks when it changes (D35).
 
 Tasks are registered through the Task Scheduler COM API (`Schedule.Service`), which accepts the
 security descriptor; XML templates live in the package.

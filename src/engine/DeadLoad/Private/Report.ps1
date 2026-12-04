@@ -1,4 +1,6 @@
 $script:DLEventSource = 'DeadLoad'
+$script:DLRunIdPattern = '^\d{8}T\d{6}Z-[0-9a-f]{8}$'
+$script:DLMachineModes = @('Maintenance', 'PressureCheck', 'OnDemand')
 
 function Write-DLEvent
 {
@@ -102,7 +104,8 @@ function New-DLRunSummary
         Failures        = $Run.Failures.ToArray()
         Configuration   = $trace
         Profiles        = @($Run.Aliases | ForEach-Object { [pscustomobject]@{ Alias = $_.Alias; Sid = $_.Sid } })
-        LogPath         = $Run.LogPath
+        # A run that did not get the run lock logs nothing to the shared log file.
+        LogPath         = $(if ($Run.LockHeld) { $Run.LogPath } else { $null })
     }
     return $summary
 }
@@ -116,37 +119,63 @@ function ConvertTo-DLJson
     return ($copy | ConvertTo-Json -Depth 8)
 }
 
+function Get-DLReportName
+{
+    # ENG-05: last-run.json keeps the latest machine run (unchanged contract) and
+    # last-<mode>.json the latest run of each mode, so the daily PressureCheck no longer hides
+    # the weekly Maintenance result. A user's own run reports beside, never over, the
+    # machine's files.
+    [OutputType([string[]])]
+    param ([Parameter(Mandatory)] [string]$Mode)
+
+    if ($Mode -eq 'User') { return , @('last-user-action.json') }
+    return , @('last-run.json', ('last-{0}.json' -f $Mode.ToLowerInvariant()))
+}
+
+function Write-DLReportText
+{
+    # Write-then-rename so a reader never sees half a file.
+    param ([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Text)
+
+    $temporary = $Path + '.tmp'
+    [System.IO.File]::WriteAllText($temporary, $Text, (New-Object System.Text.UTF8Encoding($false)))
+    # [NullString]: PowerShell turns $null into '' for a string argument, which Replace rejects.
+    if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+    else { [System.IO.File]::Move($temporary, $Path) }
+}
+
 function Save-DLRunReport
 {
     <#
         .SYNOPSIS
-            Writes last-run.json, runs\<runId>.json and the run log under the data root, then
-            prunes this product's own logs and run files older than LogRetentionDays.
+            Writes runs\<runId>.json, then last-run.json and last-<mode>.json (a User run:
+            last-user-action.json) under the data root, appends log lines not streamed yet,
+            and prunes this product's own logs and run files older than LogRetentionDays.
+            A run that did not get the run lock writes runs\<runId>.json only: every other
+            file belongs to the run that holds it.
     #>
     param ([hashtable]$Run, [pscustomobject]$Summary)
 
     try
     {
         $runs = Join-Path $Run.DataRoot 'runs'
-        $logs = Split-Path -Path $Run.LogPath -Parent
-        foreach ($directory in $Run.DataRoot, $runs, $logs)
+        foreach ($directory in $Run.DataRoot, $runs)
         {
             if (-not [System.IO.Directory]::Exists($directory)) { [void][System.IO.Directory]::CreateDirectory($directory) }
         }
         $json = ConvertTo-DLJson -InputObject $Summary
         $encoding = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText((Join-Path $runs ('{0}.json' -f $Run.RunId)), $json, $encoding)
-        # Write-then-rename so a reader never sees half a file.
-        # A user's own run reports beside, never over, the machine's last run.
-        $reportName = 'last-run.json'
-        if ($Run.Mode -eq 'User') { $reportName = 'last-user-action.json' }
-        $last = Join-Path $Run.DataRoot $reportName
-        $temporary = $last + '.tmp'
-        [System.IO.File]::WriteAllText($temporary, $json, $encoding)
-        # [NullString]: PowerShell turns $null into '' for a string argument, which Replace rejects.
-        if ([System.IO.File]::Exists($last)) { [System.IO.File]::Replace($temporary, $last, [NullString]::Value) }
-        else { [System.IO.File]::Move($temporary, $last) }
-        [System.IO.File]::AppendAllLines($Run.LogPath, [string[]]$Run.LogLines, $encoding)
+        if (-not $Run.LockHeld) { return }
+
+        foreach ($name in (Get-DLReportName -Mode $Run.Mode)) { Write-DLReportText -Path (Join-Path $Run.DataRoot $name) -Text $json }
+        $logs = Split-Path -Path $Run.LogPath -Parent
+        if ($Run.LogLines.Count -gt 0)
+        {
+            if (-not [System.IO.Directory]::Exists($logs)) { [void][System.IO.Directory]::CreateDirectory($logs) }
+            [System.IO.File]::AppendAllLines($Run.LogPath, [string[]]$Run.LogLines, $encoding)
+            $Run.LogLines.Clear()
+        }
 
         $days = [int]$Run.Config.General.LogRetentionDays
         if ($days -gt 0)
@@ -154,6 +183,7 @@ function Save-DLRunReport
             $cutoff = (Get-DLUtcNow).AddDays(-$days)
             foreach ($pair in @(@($runs, '*.json'), @($logs, 'deadload-*.log')))
             {
+                if (-not [System.IO.Directory]::Exists($pair[0])) { continue }
                 foreach ($old in @((New-Object System.IO.DirectoryInfo $pair[0]).GetFiles($pair[1])))
                 {
                     if ($old.LastWriteTimeUtc -lt $cutoff -and -not (Test-DLReparsePoint -Item $old)) { $old.Delete() }
@@ -164,6 +194,133 @@ function Save-DLRunReport
     catch
     {
         Write-Warning ('DeadLoad report not saved: {0}' -f $_.Exception.Message)
+    }
+}
+
+function Start-DLRunMarker
+{
+    <#
+        .SYNOPSIS
+            ENG-03: runs\<runId>.started exists only while a run is in progress. One left
+            behind means the run never reached its report (task time limit, restart, crash);
+            the next run reports it (Register-DLInterruptedRun).
+    #>
+    param ([Parameter(Mandatory)] [hashtable]$Run)
+
+    try
+    {
+        $runs = Join-Path $Run.DataRoot 'runs'
+        if (-not [System.IO.Directory]::Exists($runs)) { [void][System.IO.Directory]::CreateDirectory($runs) }
+        $marker = [pscustomobject][ordered]@{
+            SchemaVersion = 1
+            Product       = 'DeadLoad'
+            Version       = $script:DLVersion
+            RunId         = $Run.RunId
+            Mode          = $Run.Mode
+            StartTime     = $Run.StartTime.ToString('o')
+            ProcessId     = $PID
+            ReportOnly    = [bool]$Run.ReportOnly
+            WhatIf        = [bool]$Run.WhatIf
+            LogPath       = $Run.LogPath
+        }
+        $path = Join-Path $runs ('{0}.started' -f $Run.RunId)
+        [System.IO.File]::WriteAllText($path, ($marker | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+        $Run.MarkerPath = $path
+    }
+    catch
+    {
+        Write-DLLog -Run $Run -Message ('Run marker not written; if this run is stopped, the next run cannot report it: {0}' -f $_.Exception.Message)
+    }
+}
+
+function Complete-DLRunMarker
+{
+    # Called after the report is saved, so a run killed while saving is still reported.
+    param ([Parameter(Mandatory)] [hashtable]$Run)
+
+    if (-not $Run.MarkerPath) { return }
+    try { [System.IO.File]::Delete($Run.MarkerPath) }
+    catch { Write-Warning ('DeadLoad run marker not removed: {0}' -f $_.Exception.Message) }
+    $Run.MarkerPath = $null
+}
+
+function New-DLInterruptedSummary
+{
+    # The shape of New-DLRunSummary (ARCHITECTURE section 10), so readers parse one format.
+    # EndTime, the duration and the counters are empty: the run never reached its end.
+    param ([hashtable]$Run, [string]$RunId, [object]$Marker, [string]$StartTime)
+
+    return [pscustomobject][ordered]@{
+        SchemaVersion   = 1
+        Product         = 'DeadLoad'
+        Version         = [string]$Marker.Version
+        RunId           = $RunId
+        Computer        = $env:COMPUTERNAME
+        Mode            = [string]$Marker.Mode
+        StartTime       = $StartTime
+        EndTime         = $null
+        DurationSeconds = $null
+        ReportOnly      = [bool]$Marker.ReportOnly
+        WhatIf          = [bool]$Marker.WhatIf
+        Result          = 'Failed'
+        Reason          = ('Run did not finish; reported by run {0}' -f $Run.RunId)
+        Volume          = $null
+        Budget          = $null
+        Totals          = $null
+        Categories      = @()
+        Skips           = @()
+        Failures        = @()
+        Configuration   = @()
+        Profiles        = @()
+        LogPath         = [string]$Marker.LogPath
+    }
+}
+
+function Register-DLInterruptedRun
+{
+    <#
+        .SYNOPSIS
+            ENG-03: every runs\*.started marker but this run's belongs to a run that never
+            finished; the run lock rules out one still in progress. Each raises Error event
+            3004 and gets a Failed record ("Run did not finish") in runs\<runId>.json and, for
+            a machine mode, in last-<mode>.json, so that mode stops showing an older result.
+            The marker is then removed: each interruption is reported once.
+    #>
+    param ([Parameter(Mandatory)] [hashtable]$Run)
+
+    $runs = Join-Path $Run.DataRoot 'runs'
+    if (-not [System.IO.Directory]::Exists($runs)) { return }
+    $own = '{0}.started' -f $Run.RunId
+    foreach ($file in @((New-Object System.IO.DirectoryInfo $runs).GetFiles('*.started')))
+    {
+        if ($file.Name -eq $own -or (Test-DLReparsePoint -Item $file)) { continue }
+        $marker = $null
+        try { $marker = [System.IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json } catch { $marker = $null }
+        $runId = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+        $mode = [string]$marker.Mode
+        # PowerShell 7's ConvertFrom-Json turns ISO 8601 text into a DateTime; 5.1 keeps text.
+        $started = $marker.StartTime
+        if ($started -is [datetime]) { $started = $started.ToUniversalTime().ToString('o') }
+        $started = [string]$started
+        if (-not $started) { $started = $file.CreationTimeUtc.ToString('o') }
+        Write-DLEvent -Run $Run -Id 3004 -Level Error -Message ('Previous run did not finish: run {0}, mode {1}, started {2}, process {3}. It stopped before writing its report (task time limit, restart or crash); its log up to that point: {4}' -f $runId, $mode, $started, $marker.ProcessId, $marker.LogPath)
+        try
+        {
+            # Names come from files in the protected data root, but only the engine's own
+            # forms become file names.
+            if ($runId -match $script:DLRunIdPattern)
+            {
+                $json = ConvertTo-DLJson -InputObject (New-DLInterruptedSummary -Run $Run -RunId $runId -Marker $marker -StartTime $started)
+                $record = Join-Path $runs ('{0}.json' -f $runId)
+                if (-not [System.IO.File]::Exists($record)) { [System.IO.File]::WriteAllText($record, $json, (New-Object System.Text.UTF8Encoding($false))) }
+                if ($script:DLMachineModes -contains $mode) { Write-DLReportText -Path (Join-Path $Run.DataRoot ('last-{0}.json' -f $mode.ToLowerInvariant())) -Text $json }
+            }
+            $file.Delete()
+        }
+        catch
+        {
+            Write-DLLog -Run $Run -Message ('Record of the unfinished run {0} not written; it is reported again next run: {1}' -f $runId, $_.Exception.Message)
+        }
     }
 }
 

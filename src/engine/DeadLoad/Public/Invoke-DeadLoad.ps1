@@ -20,6 +20,12 @@ function Invoke-DeadLoad
             nothing. Prose goes to the verbose stream and the run log; the output stream
             carries only the summary.
 
+            One run at a time (ENG-09): machine modes share one run lock per machine, a User
+            run takes its user's own lock. A run that finds its lock held does not wait: it
+            ends Skipped, reason 'Another run is in progress', and writes runs\<runId>.json
+            only. The run log is written as the run goes, and runs\<runId>.started marks a
+            run in progress; the next run reports one left behind as event 3004 (ENG-03).
+
         .PARAMETER Category
             Run only these category ids.
 
@@ -36,7 +42,8 @@ function Invoke-DeadLoad
             Test seam: settings that override every source; registry is not read.
 
         .PARAMETER DataRoot
-            Test seam: where last-run.json, runs\ and logs\ are written.
+            Test seam: where last-run.json, last-<mode>.json, runs\ and logs\ are written. A
+            data root other than the default has its own run lock.
 
         .EXAMPLE
             Invoke-DeadLoad -Mode Maintenance -ReportOnly -Verbose
@@ -72,6 +79,7 @@ function Invoke-DeadLoad
     $isWhatIf = [bool]$WhatIfPreference
     $config = $null
     $run = $null
+    $lock = $null
     $volume = $null
     $result = 'Success'
     $reason = $null
@@ -80,6 +88,17 @@ function Invoke-DeadLoad
 
     try
     {
+        # Taken before anything is read or written; released after the report is saved.
+        $lockState = Enter-DLRunLock -Name (Get-DLRunLockName -Mode $Mode -DataRoot $DataRoot)
+        if (-not $lockState.Acquired)
+        {
+            $run = New-DLFallbackRunContext -Mode $Mode -DataRoot $DataRoot -ReportOnly ([bool]$ReportOnly) -WhatIf $isWhatIf -NoEventLog ([bool]$NoEventLog)
+            $result = 'Skipped'
+            $reason = 'Another run is in progress'
+            return
+        }
+        $lock = $lockState.Mutex
+
         if ($Configuration) { $config = Get-DLConfiguration -Override $Configuration -NoRegistry }
         else { $config = Get-DLConfiguration }
         if ($ReviewedItem -and -not $review) { throw 'ReviewedItem applies only to a User run with Category.' }
@@ -90,8 +109,13 @@ function Invoke-DeadLoad
         # alerts on it) describes SYSTEM runs; the tray's entry point writes event 4001.
         $run.NoEventLog = ([bool]$NoEventLog -or $Mode -eq 'User')
         $run.Trace = ConvertTo-DLArray -Value $config.Trace
+        # From here a run that is killed leaves its log so far and a marker the next run reports.
+        Open-DLRunLog -Run $run
+        Start-DLRunMarker -Run $run
 
         Write-DLEvent -Run $run -Id 1000 -Message ('DeadLoad {0} run started: mode {1}, report-only {2}, what-if {3}.' -f $script:DLVersion, $Mode, $effectiveReportOnly, $isWhatIf)
+        if ($lockState.Abandoned) { Write-DLLog -Run $run -Message ('Run lock {0} was abandoned: the run holding it ended without releasing it (killed or crashed). Lock taken.' -f $lockState.Name) }
+        Register-DLInterruptedRun -Run $run
 
         $integrity = Test-DLIntegrity -ModuleRoot $script:DLModuleRoot
         if ($integrity)
@@ -204,6 +228,8 @@ function Invoke-DeadLoad
 
         foreach ($entry in $entries)
         {
+            # SR-4: no category starts after the deadline.
+            if (-not (Test-DLTimeLeft -Run $run -Category $entry.Id)) { break }
             $definition = $entry.Definition
             $stat = $run.Categories[$entry.Id]
 
@@ -219,7 +245,7 @@ function Invoke-DeadLoad
             $groups = New-Object 'System.Collections.Generic.List[object]'
             # A folder named for every profile (a machine path in a user category, D27) is one group.
             $seenRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            foreach ($userProfile in $scopes)
+            :scan foreach ($userProfile in $scopes)
             {
                 $tokens = Get-DLTokenMap -UserProfile $userProfile
                 $protectedPaths = @(foreach ($template in $config.ProtectedPaths) { Expand-DLTemplate -Template $template -Tokens $tokens })
@@ -235,6 +261,7 @@ function Invoke-DeadLoad
                     foreach ($root in @(Resolve-DLRoot -Template $template -Tokens $tokens -Run $run -Category $entry.Id -ProtectedPath $protectedPaths))
                     {
                         if (-not $seenRoots.Add($root.Path)) { continue }
+                        if (-not (Test-DLTimeLeft -Run $run -Category $entry.Id -Path $root.Path)) { break scan }
                         if ($definition.RootFilter -eq 'RevitYearNotInstalled')
                         {
                             if ($null -eq $installedYears) { $installedYears = @(Get-DLInstalledRevitYear) }
@@ -257,6 +284,8 @@ function Invoke-DeadLoad
                             if ($definition.RootFilter -eq 'NotInstallSource' -and (Test-DLInstallSource -Path $item.Path)) { $item.ProtectReason = 'InstallSource' }
                             $items.Add($item)
                         }
+                        # The tree scan itself stopped at the deadline.
+                        if ($run.Budget.TimeExhausted) { break scan }
                     }
                 }
             }
@@ -270,6 +299,8 @@ function Invoke-DeadLoad
                 $run.Totals.ScannedCount++
                 $run.Totals.ScannedBytes += $item.Length
             }
+            # A scan cut short by the time budget is never acted on (Test-DLBudget refuses).
+            if ($run.Budget.TimeExhausted) { break }
 
             if ($definition.GuardProcessesAnyOwner -and (Test-DLAnyOwnerGuard -Guard $guard -Pattern $definition.GuardProcessesAnyOwner))
             {
@@ -326,52 +357,73 @@ function Invoke-DeadLoad
     {
         $result = 'Failed'
         $reason = $_.Exception.Message
-        if (-not $run)
-        {
-            $fallback = @{ General = @{ TimeBudgetMinutes = 1; LogRetentionDays = 0 }; Trace = @() }
-            $run = New-DLRunContext -Configuration $fallback -Mode $Mode -DataRoot $DataRoot -ReportOnly $true -WhatIf $isWhatIf
-            $run.NoEventLog = ([bool]$NoEventLog -or $Mode -eq 'User')
-            $run.Trace = @()
-        }
+        if (-not $run) { $run = New-DLFallbackRunContext -Mode $Mode -DataRoot $DataRoot -ReportOnly $true -WhatIf $isWhatIf -NoEventLog ([bool]$NoEventLog) }
         Write-DLEvent -Run $run -Id 3000 -Level Error -Message ('Run error: {0} at {1} {2}' -f $_.Exception.Message, $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace)
     }
     finally
     {
-        if ($run)
+        $summary = $null
+        try
         {
-            if ($run.SkipCounts.Count -gt 0)
+            if ($run)
             {
-                $skipText = ($run.SkipCounts.GetEnumerator() | Sort-Object -Property Name | ForEach-Object { '{0} {1}' -f $_.Name, $_.Value }) -join ', '
-                Write-DLEvent -Run $run -Id 3001 -Level Warning -Message ('Items skipped: ' + $skipText)
-            }
-            if ($run.ContainsKey('VolumeState') -and $run.VolumeState)
-            {
-                try
+                if ($run.SkipCounts.Count -gt 0)
                 {
-                    $after = Get-DLVolume
-                    $run.VolumeState.FreeBytesAfter = $after.FreeBytes
-                    $run.VolumeState.PressureAfter = ($after.FreeBytes -lt $run.VolumeState.FloorBytes)
+                    $skipText = ($run.SkipCounts.GetEnumerator() | Sort-Object -Property Name | ForEach-Object { '{0} {1}' -f $_.Name, $_.Value }) -join ', '
+                    Write-DLEvent -Run $run -Id 3001 -Level Warning -Message ('Items skipped: ' + $skipText)
                 }
-                catch { Write-Verbose 'Free space after the run not read.' }
+                if ($run.ContainsKey('VolumeState') -and $run.VolumeState)
+                {
+                    try
+                    {
+                        $after = Get-DLVolume
+                        $run.VolumeState.FreeBytesAfter = $after.FreeBytes
+                        $run.VolumeState.PressureAfter = ($after.FreeBytes -lt $run.VolumeState.FloorBytes)
+                    }
+                    catch { Write-Verbose 'Free space after the run not read.' }
+                }
+                # Only the holder of the run lock writes the shared reports and log.
+                $run.LockHeld = ($null -ne $lock)
+                $volumeObject = $null
+                if ($run.ContainsKey('VolumeState') -and $run.VolumeState) { $volumeObject = [pscustomobject]$run.VolumeState }
+                $summary = New-DLRunSummary -Run $run -Result $result -Reason $reason -Volume $volumeObject
+                $level = 'Information'
+                if ($result -eq 'Partial') { $level = 'Warning' }
+                if ($result -eq 'Failed') { $level = 'Error' }
+                $compact = (ConvertTo-DLJson -InputObject ($summary | Select-Object -Property * -ExcludeProperty Skips, Failures, Configuration)) -replace '\s+', ' '
+                Write-DLEvent -Run $run -Id 1001 -Level $level -Message ('Run {0}: {1}. {2}' -f $result, $reason, $compact)
+                Close-DLRunLog -Run $run
+                Save-DLRunReport -Run $run -Summary $summary
+                Complete-DLRunMarker -Run $run
+                # Added after the report and events: the plan carries full paths.
+                if ($IncludePlan)
+                {
+                    if ($null -eq $plan) { $plan = @() }
+                    $summary | Add-Member -NotePropertyName Plan -NotePropertyValue $plan
+                }
             }
-            $volumeObject = $null
-            if ($run.ContainsKey('VolumeState') -and $run.VolumeState) { $volumeObject = [pscustomobject]$run.VolumeState }
-            $summary = New-DLRunSummary -Run $run -Result $result -Reason $reason -Volume $volumeObject
-            $level = 'Information'
-            if ($result -eq 'Partial') { $level = 'Warning' }
-            if ($result -eq 'Failed') { $level = 'Error' }
-            $compact = (ConvertTo-DLJson -InputObject ($summary | Select-Object -Property * -ExcludeProperty Skips, Failures, Configuration)) -replace '\s+', ' '
-            Write-DLEvent -Run $run -Id 1001 -Level $level -Message ('Run {0}: {1}. {2}' -f $result, $reason, $compact)
-            Save-DLRunReport -Run $run -Summary $summary
-            # Added after the report and events: the plan carries full paths.
-            if ($IncludePlan)
-            {
-                if ($null -eq $plan) { $plan = @() }
-                $summary | Add-Member -NotePropertyName Plan -NotePropertyValue $plan
-            }
-            $summary
         }
+        finally
+        {
+            # Released before the summary goes out: a pipeline that stops after the first
+            # object never runs the rest of this block.
+            Exit-DLRunLock -Mutex $lock
+        }
+        if ($summary) { $summary }
     }
+}
+
+function New-DLFallbackRunContext
+{
+    # A run context without the configuration: the report of a run that ended before reading
+    # it (its run lock was held, or reading the configuration failed).
+    param ([string]$Mode, [string]$DataRoot, [bool]$ReportOnly, [bool]$WhatIf, [bool]$NoEventLog)
+
+    $fallback = @{ General = @{ TimeBudgetMinutes = 1; LogRetentionDays = 0 }; Trace = @() }
+    $run = New-DLRunContext -Configuration $fallback -Mode $Mode -DataRoot $DataRoot -ReportOnly $ReportOnly -WhatIf $WhatIf
+    $run.NoEventLog = ($NoEventLog -or $Mode -eq 'User')
+    $run.Trace = @()
+    return $run
 }
 
 function Invoke-DLSelected

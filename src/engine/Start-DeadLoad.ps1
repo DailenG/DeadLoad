@@ -4,9 +4,11 @@
 
     .DESCRIPTION
         Runs Invoke-DeadLoad in the given mode, then (Maintenance and PressureCheck) re-applies
-        the task triggers from the effective schedule policy (D15). The output stream carries
-        the run summary only; the exit code is what Task Scheduler records as the last result:
-        0 Success, Skipped or Disabled; 2 Partial; 1 Failed.
+        the task triggers and time limit from the effective schedule policy and time budget
+        (D15). A run skipped because another run holds the run lock leaves that to the run in
+        progress. The output stream carries the run summary only; the exit code is what Task
+        Scheduler records as the last result: 0 Success, Skipped (another run in progress
+        included) or Disabled; 2 Partial; 1 Failed.
 
     .PARAMETER Mode
         Maintenance (weekly), PressureCheck (daily and on low-disk events) or OnDemand (users
@@ -35,7 +37,7 @@ try
         default { $exitCode = 0 }
     }
 
-    if ($Mode -ne 'OnDemand')
+    if ($Mode -ne 'OnDemand' -and $summary.Reason -ne 'Another run is in progress')
     {
         try { Sync-DeadLoadSchedule | Out-Null }
         catch { Write-Warning ('Schedule not re-applied: {0}' -f $_.Exception.Message) }

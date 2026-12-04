@@ -6,11 +6,12 @@ function Sync-DeadLoadSchedule
             PressureCheck, OnDemand) from the effective schedule settings (D15).
 
         .DESCRIPTION
-            Without a switch it re-applies the Maintenance and PressureCheck triggers when the
-            schedule policy changed (a fingerprint in each task's description avoids rewriting
-            unchanged tasks). -Register creates or replaces all three tasks (installer).
-            -Remove deletes them and the task folder (uninstaller). Requires administrator or
-            SYSTEM rights for any change.
+            Without a switch it re-applies the three tasks when the schedule policy or the
+            time budget changed: the time budget sets every task's time limit (budget plus 15
+            minutes), so OnDemand is kept in step too. A fingerprint in each task's
+            description avoids rewriting unchanged tasks. -Register creates or replaces all
+            three tasks (installer). -Remove deletes them and the task folder (uninstaller).
+            Requires administrator or SYSTEM rights for any change.
 
         .OUTPUTS
             One row per task: Name, Action (Registered, Updated, Unchanged, Removed, Absent,
@@ -61,9 +62,8 @@ function Sync-DeadLoadSchedule
 
     if (-not $InstallPath) { $InstallPath = Get-DLInstallPath }
     $config = Get-DLConfiguration
-    $fingerprint = Get-DLScheduleFingerprint -Schedule $config.Schedule -InstallPath $InstallPath
-    $targets = @('Maintenance', 'PressureCheck')
-    if ($Register) { $targets = $names }
+    $budget = [int]$config.General.TimeBudgetMinutes
+    $fingerprint = Get-DLScheduleFingerprint -Schedule $config.Schedule -InstallPath $InstallPath -TimeBudgetMinutes $budget
 
     $service = $null
     $folder = $null
@@ -74,7 +74,7 @@ function Sync-DeadLoadSchedule
         if (-not $folder) { throw ('Task folder {0} does not exist; install DeadLoad or run with -Register.' -f $script:DLTaskFolder) }
     }
 
-    foreach ($name in $targets)
+    foreach ($name in $names)
     {
         $existing = $null
         if ($folder) { try { $existing = $folder.GetTask($name) } catch { $existing = $null } }
@@ -90,7 +90,7 @@ function Sync-DeadLoadSchedule
             continue
         }
 
-        $xml = New-DLTaskXml -Name $name -Schedule $config.Schedule -InstallPath $InstallPath -Fingerprint $fingerprint
+        $xml = New-DLTaskXml -Name $name -Schedule $config.Schedule -InstallPath $InstallPath -TimeBudgetMinutes $budget -Fingerprint $fingerprint
         if (-not $PSCmdlet.ShouldProcess(('{0}\{1}' -f $script:DLTaskFolder, $name), 'Register scheduled task'))
         {
             [pscustomobject]@{ Name = $name; Action = 'WhatIf' }
