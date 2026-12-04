@@ -32,7 +32,8 @@ of every value, is in the ADMX templates and in the
   kept), Autodesk installer logs (90 days, newest 5 kept).
 - **Categories off**: Revit collaboration cache, data of Revit versions no longer installed,
   Autodesk installation files under `C:\Autodesk`, AutoCAD graphics cache, automatic save
-  files and error logs. Turn one on only for a measured reason (category policy `Enabled`).
+  files, error logs and MOVEBAK backup files. Turn one on only for a measured reason (category
+  policy `Enabled`).
 
 ## Per product
 
@@ -53,13 +54,14 @@ reason; the shipped value is the recommendation.
 | AutoCAD | `autocad.graphicscache` | off | `AgeDays` 30; `PressureAgeDays` 7. Measured too small to need a rule |
 | AutoCAD | `autocad.recovery` | off | `AgeDays` 30; `MinAgeHours` 72. Recovery data; never part of a user-started cleanup |
 | AutoCAD | `autocad.errorlogs` | off | `AgeDays` 30 |
+| AutoCAD | `autocad.movebak` | off | `AgeDays` 30 (modified time); `ReadUserSetting` 1; `Folders` empty. Turn on where users send drawing backups to one folder with MOVEBAK, typically to keep them out of OneDrive. Each user's own MOVEBAK folder inside their profile is found automatically; list any other folder in `Folders`, for example `D:\CAD\Backups` or `{UserProfile}\AutoCAD Backups`. Deletes only `*.bak` directly in those folders |
 | Shared | `autodesk.cer` | on | `AgeDays` 30; `ProtectNewest` 5 |
 | Shared | `autodesk.installlogs` | on | `AgeDays` 90; `ProtectNewest` 5 |
 | Shared | `autodesk.installers` | off | pressure only: `PressureAgeDays` 90, `MinAgeHours` 2160. Updates, repairs and reinstalls may need these files |
 | Temporary files | `user.temp`, `windows.temp` | on | `AgeDays` 7; `MinAgeHours` 24 |
 
-Civil 3D is not measured or supported. Custom targets (a list policy) are set in the Group Policy
-editor, not in the generator.
+Civil 3D is not measured yet; its users can help by sending the share-safe diagnostic (see the
+README). Custom targets (a list policy) are set in the Group Policy editor, not in the generator.
 
 ## Two presets
 

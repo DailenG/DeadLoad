@@ -57,6 +57,9 @@
     <category name="Cat_Category_autocad_errorlogs" displayName="$(string.Cat_Category_autocad_errorlogs)">
       <parentCategory ref="Cat_Categories" />
     </category>
+    <category name="Cat_Category_autocad_movebak" displayName="$(string.Cat_Category_autocad_movebak)">
+      <parentCategory ref="Cat_Categories" />
+    </category>
     <category name="Cat_Category_autodesk_cer" displayName="$(string.Cat_Category_autodesk_cer)">
       <parentCategory ref="Cat_Categories" />
     </category>
@@ -2303,6 +2306,221 @@
       <elements>
         <decimal id="PressureKeepNewest" valueName="PressureKeepNewest" required="true" minValue="0" maxValue="1000000" storeAsText="false" />
       </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_Enabled" class="Machine" displayName="$(string.Category_autocad_movebak_Enabled)" explainText="$(string.Category_autocad_movebak_Enabled_Help)" key="Software\Policies\DeadLoad\Categories\autocad.movebak" valueName="Enabled">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="Category_autocad_movebak_AgeDays" class="Machine" displayName="$(string.Category_autocad_movebak_AgeDays)" explainText="$(string.Category_autocad_movebak_AgeDays_Help)" presentation="$(presentation.Category_autocad_movebak_AgeDays)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="AgeDays" valueName="AgeDays" required="true" minValue="0" maxValue="36500" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_AgeBasis" class="Machine" displayName="$(string.Category_autocad_movebak_AgeBasis)" explainText="$(string.Category_autocad_movebak_AgeBasis_Help)" presentation="$(presentation.Category_autocad_movebak_AgeBasis)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <enum id="AgeBasis" valueName="AgeBasis" required="true">
+          <item displayName="$(string.Value_Created)">
+            <value><string>Created</string></value>
+          </item>
+          <item displayName="$(string.Value_Modified)">
+            <value><string>Modified</string></value>
+          </item>
+          <item displayName="$(string.Value_Accessed)">
+            <value><string>Accessed</string></value>
+          </item>
+          <item displayName="$(string.Value_Newest)">
+            <value><string>Newest</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_KeepNewest" class="Machine" displayName="$(string.Category_autocad_movebak_KeepNewest)" explainText="$(string.Category_autocad_movebak_KeepNewest_Help)" presentation="$(presentation.Category_autocad_movebak_KeepNewest)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="KeepNewest" valueName="KeepNewest" required="true" minValue="0" maxValue="1000000" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_MaxTotalMB" class="Machine" displayName="$(string.Category_autocad_movebak_MaxTotalMB)" explainText="$(string.Category_autocad_movebak_MaxTotalMB_Help)" presentation="$(presentation.Category_autocad_movebak_MaxTotalMB)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="MaxTotalMB" valueName="MaxTotalMB" required="true" minValue="0" maxValue="10000000" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_MaxSharePercent" class="Machine" displayName="$(string.Category_autocad_movebak_MaxSharePercent)" explainText="$(string.Category_autocad_movebak_MaxSharePercent_Help)" presentation="$(presentation.Category_autocad_movebak_MaxSharePercent)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="MaxSharePercent" valueName="MaxSharePercent" required="true" minValue="0" maxValue="100" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_ShareBase" class="Machine" displayName="$(string.Category_autocad_movebak_ShareBase)" explainText="$(string.Category_autocad_movebak_ShareBase_Help)" presentation="$(presentation.Category_autocad_movebak_ShareBase)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <enum id="ShareBase" valueName="ShareBase" required="true">
+          <item displayName="$(string.Value_Free)">
+            <value><string>Free</string></value>
+          </item>
+          <item displayName="$(string.Value_Disk)">
+            <value><string>Disk</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_LimitScope" class="Machine" displayName="$(string.Category_autocad_movebak_LimitScope)" explainText="$(string.Category_autocad_movebak_LimitScope_Help)" presentation="$(presentation.Category_autocad_movebak_LimitScope)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <enum id="LimitScope" valueName="LimitScope" required="true">
+          <item displayName="$(string.Value_Group)">
+            <value><string>Group</string></value>
+          </item>
+          <item displayName="$(string.Value_User)">
+            <value><string>User</string></value>
+          </item>
+          <item displayName="$(string.Value_Machine)">
+            <value><string>Machine</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_RoutineAction" class="Machine" displayName="$(string.Category_autocad_movebak_RoutineAction)" explainText="$(string.Category_autocad_movebak_RoutineAction_Help)" presentation="$(presentation.Category_autocad_movebak_RoutineAction)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <enum id="RoutineAction" valueName="RoutineAction" required="true">
+          <item displayName="$(string.Value_None)">
+            <value><string>None</string></value>
+          </item>
+          <item displayName="$(string.Value_Delete)">
+            <value><string>Delete</string></value>
+          </item>
+          <item displayName="$(string.Value_Compress)">
+            <value><string>Compress</string></value>
+          </item>
+          <item displayName="$(string.Value_Copy)">
+            <value><string>Copy</string></value>
+          </item>
+          <item displayName="$(string.Value_Move)">
+            <value><string>Move</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_Destination" class="Machine" displayName="$(string.Category_autocad_movebak_Destination)" explainText="$(string.Category_autocad_movebak_Destination_Help)" presentation="$(presentation.Category_autocad_movebak_Destination)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <text id="Destination" valueName="Destination" required="false" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_ActivateBelowGB" class="Machine" displayName="$(string.Category_autocad_movebak_ActivateBelowGB)" explainText="$(string.Category_autocad_movebak_ActivateBelowGB_Help)" presentation="$(presentation.Category_autocad_movebak_ActivateBelowGB)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="ActivateBelowGB" valueName="ActivateBelowGB" required="true" minValue="0" maxValue="100000" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_ActivateBelowPercent" class="Machine" displayName="$(string.Category_autocad_movebak_ActivateBelowPercent)" explainText="$(string.Category_autocad_movebak_ActivateBelowPercent_Help)" presentation="$(presentation.Category_autocad_movebak_ActivateBelowPercent)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="ActivateBelowPercent" valueName="ActivateBelowPercent" required="true" minValue="0" maxValue="100" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_MinAgeHours" class="Machine" displayName="$(string.Category_autocad_movebak_MinAgeHours)" explainText="$(string.Category_autocad_movebak_MinAgeHours_Help)" presentation="$(presentation.Category_autocad_movebak_MinAgeHours)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="MinAgeHours" valueName="MinAgeHours" required="true" minValue="0" maxValue="87600" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_ProtectNewest" class="Machine" displayName="$(string.Category_autocad_movebak_ProtectNewest)" explainText="$(string.Category_autocad_movebak_ProtectNewest_Help)" presentation="$(presentation.Category_autocad_movebak_ProtectNewest)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="ProtectNewest" valueName="ProtectNewest" required="true" minValue="0" maxValue="1000000" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_PressureEnabled" class="Machine" displayName="$(string.Category_autocad_movebak_PressureEnabled)" explainText="$(string.Category_autocad_movebak_PressureEnabled_Help)" key="Software\Policies\DeadLoad\Categories\autocad.movebak" valueName="PressureEnabled">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="Category_autocad_movebak_PressureTier" class="Machine" displayName="$(string.Category_autocad_movebak_PressureTier)" explainText="$(string.Category_autocad_movebak_PressureTier_Help)" presentation="$(presentation.Category_autocad_movebak_PressureTier)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="PressureTier" valueName="PressureTier" required="true" minValue="1" maxValue="99" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_PressureAction" class="Machine" displayName="$(string.Category_autocad_movebak_PressureAction)" explainText="$(string.Category_autocad_movebak_PressureAction_Help)" presentation="$(presentation.Category_autocad_movebak_PressureAction)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <enum id="PressureAction" valueName="PressureAction" required="true">
+          <item displayName="$(string.Value_Delete)">
+            <value><string>Delete</string></value>
+          </item>
+          <item displayName="$(string.Value_Compress)">
+            <value><string>Compress</string></value>
+          </item>
+          <item displayName="$(string.Value_Copy)">
+            <value><string>Copy</string></value>
+          </item>
+          <item displayName="$(string.Value_Move)">
+            <value><string>Move</string></value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_PressureAgeDays" class="Machine" displayName="$(string.Category_autocad_movebak_PressureAgeDays)" explainText="$(string.Category_autocad_movebak_PressureAgeDays_Help)" presentation="$(presentation.Category_autocad_movebak_PressureAgeDays)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="PressureAgeDays" valueName="PressureAgeDays" required="true" minValue="0" maxValue="36500" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_PressureKeepNewest" class="Machine" displayName="$(string.Category_autocad_movebak_PressureKeepNewest)" explainText="$(string.Category_autocad_movebak_PressureKeepNewest_Help)" presentation="$(presentation.Category_autocad_movebak_PressureKeepNewest)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <decimal id="PressureKeepNewest" valueName="PressureKeepNewest" required="true" minValue="0" maxValue="1000000" storeAsText="false" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_Folders" class="Machine" displayName="$(string.Category_autocad_movebak_Folders)" explainText="$(string.Category_autocad_movebak_Folders_Help)" presentation="$(presentation.Category_autocad_movebak_Folders)" key="Software\Policies\DeadLoad\Categories\autocad.movebak">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <elements>
+        <text id="Folders" valueName="Folders" required="false" maxLength="1024" />
+      </elements>
+    </policy>
+    <policy name="Category_autocad_movebak_ReadUserSetting" class="Machine" displayName="$(string.Category_autocad_movebak_ReadUserSetting)" explainText="$(string.Category_autocad_movebak_ReadUserSetting_Help)" key="Software\Policies\DeadLoad\Categories\autocad.movebak" valueName="ReadUserSetting">
+      <parentCategory ref="Cat_Category_autocad_movebak" />
+      <supportedOn ref="deadload:SUPPORTED_WIN10" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
     </policy>
     <policy name="Category_autodesk_cer_Enabled" class="Machine" displayName="$(string.Category_autodesk_cer_Enabled)" explainText="$(string.Category_autodesk_cer_Enabled_Help)" key="Software\Policies\DeadLoad\Categories\autodesk.cer" valueName="Enabled">
       <parentCategory ref="Cat_Category_autodesk_cer" />

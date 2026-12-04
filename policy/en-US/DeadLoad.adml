@@ -22,6 +22,7 @@
       <string id="Cat_Category_autocad_graphicscache">AutoCAD graphics cache (autocad.graphicscache)</string>
       <string id="Cat_Category_autocad_recovery">AutoCAD automatic save files (autocad.recovery)</string>
       <string id="Cat_Category_autocad_errorlogs">AutoCAD error logs (autocad.errorlogs)</string>
+      <string id="Cat_Category_autocad_movebak">AutoCAD backup files (MOVEBAK folder) (autocad.movebak)</string>
       <string id="Cat_Category_autodesk_cer">Autodesk crash reports (autodesk.cer)</string>
       <string id="Cat_Category_autodesk_installlogs">Autodesk installer logs (autodesk.installlogs)</string>
       <string id="Cat_Category_autodesk_installers">Autodesk installation files (autodesk.installers)</string>
@@ -2187,6 +2188,216 @@ Allowed values: 0 to 1000000. Shipped default: 0.
 Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.errorlogs) applies, else the shipped default.
 
 Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.errorlogs, value PressureKeepNewest (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_Enabled">autocad.movebak: Enabled</string>
+      <string id="Category_autocad_movebak_Enabled_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Whether the category is processed.
+
+Enabled sets 1, Disabled sets 0. Shipped default: Disabled (0).
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value Enabled (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_AgeDays">autocad.movebak: Age limit (days)</string>
+      <string id="Category_autocad_movebak_AgeDays_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Items whose activity is older are selected. 0 means not set.
+
+Allowed values: 0 to 36500. Shipped default: 30.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value AgeDays (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_AgeBasis">autocad.movebak: Age basis</string>
+      <string id="Category_autocad_movebak_AgeBasis_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Which time stamp is activity. Accessed falls back to Modified when last access is not usable.
+
+Allowed values: Created, Modified, Accessed, Newest. Shipped default: Modified.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value AgeBasis (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_KeepNewest">autocad.movebak: Keep newest (count)</string>
+      <string id="Category_autocad_movebak_KeepNewest_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Items ranked beyond this count (newest first) are selected. 0 means not set.
+
+Allowed values: 0 to 1000000. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value KeepNewest (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_MaxTotalMB">autocad.movebak: Maximum total size (MB)</string>
+      <string id="Category_autocad_movebak_MaxTotalMB_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Oldest items beyond this size are selected. 0 means not set.
+
+Allowed values: 0 to 10000000. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value MaxTotalMB (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_MaxSharePercent">autocad.movebak: Maximum share of free or disk space (percent)</string>
+      <string id="Category_autocad_movebak_MaxSharePercent_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Oldest items beyond this share are selected. 0 means not set.
+
+Allowed values: 0 to 100. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value MaxSharePercent (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_ShareBase">autocad.movebak: Share base</string>
+      <string id="Category_autocad_movebak_ShareBase_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Whether the share limit is of free space or of disk size.
+
+Allowed values: Free, Disk. Shipped default: Free.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value ShareBase (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_LimitScope">autocad.movebak: Limit scope</string>
+      <string id="Category_autocad_movebak_LimitScope_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Count, size and share limits per group (user and version), per user, or per machine.
+
+Allowed values: Group, User, Machine. Shipped default: Group.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value LimitScope (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_RoutineAction">autocad.movebak: Routine action</string>
+      <string id="Category_autocad_movebak_RoutineAction_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+What happens to items a routine limit selects.
+
+Allowed values: None, Delete, Compress, Copy, Move. Shipped default: Delete.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value RoutineAction (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_Destination">autocad.movebak: Copy or move destination</string>
+      <string id="Category_autocad_movebak_Destination_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Folder template for Copy and Move; tokens {Computer}, {User}, {Category}, {Version}.
+
+Up to 1024 characters. Shipped default: (empty).
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value Destination (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_ActivateBelowGB">autocad.movebak: Routine only below (GB free)</string>
+      <string id="Category_autocad_movebak_ActivateBelowGB_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Routine limits apply only while free space is below this. 0 means always.
+
+Allowed values: 0 to 100000. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value ActivateBelowGB (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_ActivateBelowPercent">autocad.movebak: Routine only below (percent free)</string>
+      <string id="Category_autocad_movebak_ActivateBelowPercent_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Routine limits apply only while free space is below this. 0 means always.
+
+Allowed values: 0 to 100. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value ActivateBelowPercent (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_MinAgeHours">autocad.movebak: Protect items newer than (hours)</string>
+      <string id="Category_autocad_movebak_MinAgeHours_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Never acted on, by any rule.
+
+Allowed values: 0 to 87600. Shipped default: 24.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value MinAgeHours (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_ProtectNewest">autocad.movebak: Protect newest (count)</string>
+      <string id="Category_autocad_movebak_ProtectNewest_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+The newest items of each group are never acted on, by any rule.
+
+Allowed values: 0 to 1000000. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value ProtectNewest (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_PressureEnabled">autocad.movebak: Use under disk pressure</string>
+      <string id="Category_autocad_movebak_PressureEnabled_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Whether the category gives up items below the pressure floor.
+
+Enabled sets 1, Disabled sets 0. Shipped default: Disabled (0).
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value PressureEnabled (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_PressureTier">autocad.movebak: Pressure tier</string>
+      <string id="Category_autocad_movebak_PressureTier_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Lower tiers give up items first.
+
+Allowed values: 1 to 99. Shipped default: 9.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value PressureTier (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_PressureAction">autocad.movebak: Pressure action</string>
+      <string id="Category_autocad_movebak_PressureAction_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+What happens to items given up under pressure.
+
+Allowed values: Delete, Compress, Copy, Move. Shipped default: Delete.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value PressureAction (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_PressureAgeDays">autocad.movebak: Pressure minimum age (days)</string>
+      <string id="Category_autocad_movebak_PressureAgeDays_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+Only items older than this are given up under pressure.
+
+Allowed values: 0 to 36500. Shipped default: 30.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value PressureAgeDays (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_PressureKeepNewest">autocad.movebak: Pressure keeps newest (count)</string>
+      <string id="Category_autocad_movebak_PressureKeepNewest_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+The newest items of each group are kept under pressure.
+
+Allowed values: 0 to 1000000. Shipped default: 0.
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value PressureKeepNewest (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_Folders">autocad.movebak: AutoCAD backup folders (semicolon-separated)</string>
+      <string id="Category_autocad_movebak_Folders_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+autocad.movebak only: folders that hold AutoCAD drawing backups (*.bak) for every user, separated by semicolons. Start a folder with {UserProfile}, {LocalAppData} or {AppData} for a folder in each user's profile, or give a local drive path such as D:\CAD\Backups. Network paths, wildcards and .. are not allowed. Only *.bak files directly in each folder are cleaned; Documents, Desktop and OneDrive are never entered.
+
+Up to 1024 characters. Shipped default: (empty).
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value Folders (REG_SZ). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Category_autocad_movebak_ReadUserSetting">autocad.movebak: Use each user's MOVEBAK folder</string>
+      <string id="Category_autocad_movebak_ReadUserSetting_Help">Category autocad.movebak (AutoCAD backup files (MOVEBAK folder)). Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing. Risk tier Restricted: never offered in the user's cleanup review; only the scheduled runs act on it, as policy configures.
+
+autocad.movebak only: reads the folder each signed-in user set with the AutoCAD MOVEBAK command (registry value AcetMoveBak) and remembers it for runs while the user is signed out. Users can change that setting, so a folder outside the user's own profile is not used from it; list such a folder in AutoCAD backup folders instead.
+
+Enabled sets 1, Disabled sets 0. Shipped default: Enabled (1).
+
+Not configured: the local setting (HKLM\Software\DeadLoad\Categories\autocad.movebak) applies, else the shipped default.
+
+Registry: HKLM\Software\Policies\DeadLoad\Categories\autocad.movebak, value ReadUserSetting (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
       <string id="Category_autodesk_cer_Enabled">autodesk.cer: Enabled</string>
       <string id="Category_autodesk_cer_Enabled_Help">Category autodesk.cer (Autodesk crash reports). Reports the Autodesk crash reporter kept after a program closed unexpectedly. The newest reports are kept. Risk tier Routine: offered and selected by default in the user's cleanup review; files that programs recreate or no longer need.
 
@@ -3759,6 +3970,64 @@ Protected paths and protected file types still apply. A target that breaks these
       </presentation>
       <presentation id="Category_autocad_errorlogs_PressureKeepNewest">
         <decimalTextBox refId="PressureKeepNewest" defaultValue="0">Pressure keeps newest (count)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_AgeDays">
+        <decimalTextBox refId="AgeDays" defaultValue="30">Age limit (days)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_AgeBasis">
+        <dropdownList refId="AgeBasis" noSort="true" defaultItem="1">Age basis</dropdownList>
+      </presentation>
+      <presentation id="Category_autocad_movebak_KeepNewest">
+        <decimalTextBox refId="KeepNewest" defaultValue="0">Keep newest (count)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_MaxTotalMB">
+        <decimalTextBox refId="MaxTotalMB" defaultValue="0">Maximum total size (MB)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_MaxSharePercent">
+        <decimalTextBox refId="MaxSharePercent" defaultValue="0">Maximum share of free or disk space (percent)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_ShareBase">
+        <dropdownList refId="ShareBase" noSort="true" defaultItem="0">Share base</dropdownList>
+      </presentation>
+      <presentation id="Category_autocad_movebak_LimitScope">
+        <dropdownList refId="LimitScope" noSort="true" defaultItem="0">Limit scope</dropdownList>
+      </presentation>
+      <presentation id="Category_autocad_movebak_RoutineAction">
+        <dropdownList refId="RoutineAction" noSort="true" defaultItem="1">Routine action</dropdownList>
+      </presentation>
+      <presentation id="Category_autocad_movebak_Destination">
+        <textBox refId="Destination">
+          <label>Copy or move destination</label>
+        </textBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_ActivateBelowGB">
+        <decimalTextBox refId="ActivateBelowGB" defaultValue="0">Routine only below (GB free)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_ActivateBelowPercent">
+        <decimalTextBox refId="ActivateBelowPercent" defaultValue="0">Routine only below (percent free)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_MinAgeHours">
+        <decimalTextBox refId="MinAgeHours" defaultValue="24">Protect items newer than (hours)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_ProtectNewest">
+        <decimalTextBox refId="ProtectNewest" defaultValue="0">Protect newest (count)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_PressureTier">
+        <decimalTextBox refId="PressureTier" defaultValue="9">Pressure tier</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_PressureAction">
+        <dropdownList refId="PressureAction" noSort="true" defaultItem="0">Pressure action</dropdownList>
+      </presentation>
+      <presentation id="Category_autocad_movebak_PressureAgeDays">
+        <decimalTextBox refId="PressureAgeDays" defaultValue="30">Pressure minimum age (days)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_PressureKeepNewest">
+        <decimalTextBox refId="PressureKeepNewest" defaultValue="0">Pressure keeps newest (count)</decimalTextBox>
+      </presentation>
+      <presentation id="Category_autocad_movebak_Folders">
+        <textBox refId="Folders">
+          <label>AutoCAD backup folders (semicolon-separated)</label>
+        </textBox>
       </presentation>
       <presentation id="Category_autodesk_cer_AgeDays">
         <decimalTextBox refId="AgeDays" defaultValue="30">Age limit (days)</decimalTextBox>

@@ -97,6 +97,14 @@
             { "setting": "AgeDays", "type": "Int", "label": "Delete error logs and dumps older than", "unit": "days", "help": "Age is the modified time." }
           ],
           "offReason": "Off by default: documented by Autodesk, but none were found on the measured workstations, and Windows already caps the CrashDumps folder at 10 dumps."
+        },
+        {
+          "id": "autocad.movebak",
+          "knobs": [
+            { "setting": "AgeDays", "type": "Int", "label": "Delete backup files not changed for", "unit": "days", "help": "Only *.bak files directly in each backup folder, judged by their modified time. Each user's own MOVEBAK folder inside their profile is found automatically; name other folders (for example D:\\CAD\\Backups) in the AutoCAD backup folders setting under All settings." }
+          ],
+          "offReason": "Off by default: backup files are the previous version of a drawing, and AutoCAD keeps them beside the drawing unless MOVEBAK sends them to one folder. Turn it on where MOVEBAK is used to keep backups out of synchronized folders.",
+          "onWarning": "A deleted backup file can no longer restore the previous version of its drawing. Restricted: never part of a user-started cleanup; only the scheduled runs act on it, and only on *.bak files in the backup folders."
         }
       ]
     },

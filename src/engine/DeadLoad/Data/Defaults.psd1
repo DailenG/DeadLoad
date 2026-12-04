@@ -155,6 +155,17 @@
             Settings = @{ Enabled = 0; AgeDays = 30; AgeBasis = 'Modified'; RoutineAction = 'Delete'; MinAgeHours = 24; PressureEnabled = 1; PressureTier = 2; PressureAction = 'Delete'; PressureAgeDays = 7 }
         }
         @{
+            # D27: the folder AutoCAD's MOVEBAK command sends drawing backups to. Only *.bak
+            # directly in it; *.bak is lifted from the protected patterns here and nowhere else.
+            # Folders come from the Folders setting and each user's AcetMoveBak (in-profile only).
+            Id = 'autocad.movebak'; Risk = 'Restricted'
+            DisplayName = 'AutoCAD backup files (MOVEBAK folder)'
+            Description = 'Drawing backup files (*.bak) AutoCAD keeps in the folder set with the MOVEBAK command. Each is the previous saved version of a drawing.'
+            Scope = 'User'; Unit = 'File'; Recurse = $false; Guarded = $false; ProtectedPatternsApply = $false
+            RootSource = 'AutoCadMoveBak'; Roots = @(); Include = @('*.bak')
+            Settings = @{ Enabled = 0; AgeDays = 30; AgeBasis = 'Modified'; RoutineAction = 'Delete'; MinAgeHours = 24; PressureEnabled = 0; PressureAgeDays = 30; Folders = ''; ReadUserSetting = 1 }
+        }
+        @{
             # Items are the crash-signature folders; each holds its logs and dated reports.
             Id = 'autodesk.cer'; Risk = 'Routine'
             DisplayName = 'Autodesk crash reports'
@@ -207,6 +218,6 @@
         ShareBase = 'Free'; LimitScope = 'Group'; RoutineAction = 'None'; Destination = ''
         ActivateBelowGB = 0; ActivateBelowPercent = 0; MinAgeHours = 24; ProtectNewest = 0
         PressureEnabled = 0; PressureTier = 9; PressureAction = 'Delete'; PressureAgeDays = 7; PressureKeepNewest = 0
-        ShelfCapacity = 0; ShelfLifeDays = 0
+        ShelfCapacity = 0; ShelfLifeDays = 0; Folders = ''; ReadUserSetting = 0
     }
 }

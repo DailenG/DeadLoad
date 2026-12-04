@@ -58,7 +58,8 @@ function Resolve-DLRoot
             anchor (the profile folder for user tokens, the volume root for machine tokens);
             every component from the anchor down is checked for reparse points (SR-1), and
             wildcard segments are matched against real child directories, never followed
-            through a link.
+            through a link. A drive path (D:\...) is anchored at its volume root and must be
+            on a fixed local drive (SR-6); only policy-named folders (D27) are drive paths.
 
         .OUTPUTS
             Path, Anchor, Version (4-digit year found in the path, or $null).
@@ -72,15 +73,30 @@ function Resolve-DLRoot
         [string[]]$ProtectedPath = @()
     )
 
-    if ($Template -notmatch '^\{(\w+)\}(.*)$') { return }
-    $token = $Matches[1]
-    $rest = $Matches[2].Trim('\')
-    if ($rest -match '(^|\\)\.\.(\\|$)') { return }
-    if (-not $Tokens.ContainsKey($token) -or -not $Tokens[$token]) { return }
+    if ($Template -match '^([A-Za-z]:\\)(.*)$')
+    {
+        $base = $Matches[1]
+        $rest = $Matches[2].Trim('\')
+        if ($rest -match '(^|\\)\.\.(\\|$)') { return }
+        if (-not (Test-DLFixedDrive -Path $base))
+        {
+            if ($Run) { Add-DLSkip -Run $Run -Path $Template -Category $Category -Reason 'NotLocal' -Detail 'not a fixed local drive' }
+            return
+        }
+        $anchor = $base
+    }
+    else
+    {
+        if ($Template -notmatch '^\{(\w+)\}(.*)$') { return }
+        $token = $Matches[1]
+        $rest = $Matches[2].Trim('\')
+        if ($rest -match '(^|\\)\.\.(\\|$)') { return }
+        if (-not $Tokens.ContainsKey($token) -or -not $Tokens[$token]) { return }
 
-    $base = ConvertTo-DLFullPath -Path ([string]$Tokens[$token])
-    if ($script:DLUserTokens -contains $token) { $anchor = ConvertTo-DLFullPath -Path $Tokens['UserProfile'] }
-    else { $anchor = [System.IO.Path]::GetPathRoot($base) }
+        $base = ConvertTo-DLFullPath -Path ([string]$Tokens[$token])
+        if ($script:DLUserTokens -contains $token) { $anchor = ConvertTo-DLFullPath -Path $Tokens['UserProfile'] }
+        else { $anchor = [System.IO.Path]::GetPathRoot($base) }
+    }
 
     $chain = Test-DLPathChain -Anchor $anchor -Path $base
     if ($chain)

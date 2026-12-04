@@ -45,7 +45,9 @@ values, share paths) live only in its GPO and its Chocolatey feed, never in this
 
 - A general-purpose disk cleaner (Windows Storage Sense covers Windows itself).
 - Cleaning network shares, or touching models, drawings, families, project files, Revit local
-  copies and backups, `.bak` drawing backups, or Desktop Connector workspaces.
+  copies and backups, `.bak` drawing backups beside drawings, or Desktop Connector workspaces.
+  The one exception is opt-in: `.bak` files in an AutoCAD MOVEBAK backup folder, by policy
+  (ARCHITECTURE D27).
 - Downloading deletion lists or anything else at runtime.
 - Uploading anything off the machine, except an explicitly configured copy/move destination
   (for example the optional central journal archive).

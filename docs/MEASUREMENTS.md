@@ -96,6 +96,7 @@ exists yet.
 | Autosave `*.sv$` | `SAVEFILEPATH`, default from `%TEMP%`; recovery data | D; none found on any host | https://www.autodesk.com/support/technical/article/caas/sfdcarticles/sfdcarticles/Understanding-AutoCAD-backup-and-autosave-files.html |
 | Temp `*.ac$` | Under `{Temp}`, 0 bytes each | M (Hosts A, B, D) | probe |
 | `*.bak` | Beside the drawing; user data, never touched | D | same |
+| MOVEBAK folder | Express Tools `MOVEBAK` sends every `*.bak` to one folder; stored per user as `AcetMoveBak` (REG_EXPAND_SZ) in `HKCU\Software\Autodesk\AutoCAD\R<n>\ACAD-<id>:<lcid>\FixedProfile\General`. Used by `autocad.movebak` (D27, off by default) | D (command); F (value name and key); not yet seen on a host | https://help.autodesk.com/cloudhelp/2020/ENU/AutoCAD-Core/files/GUID-7AE17A04-8D2D-4BCE-9FE9-175F5BFEA0B9.htm, https://forums.autodesk.com/t5/autocad-forum/movebak-command-gives-not-a-directory/td-p/6444756 |
 | `acad.err`, `acadstk.dmp` | `{LocalAppData}\CrashDumps` and `{Temp}` | D; none found on any host | https://www.autodesk.com/support/technical/article/caas/sfdcarticles/sfdcarticles/Acad-err-and-acadstk-dmp-files.html |
 | Plot and Publish log | `...\R<n>\enu\PlotandPublishLog.CSV` | D; `.csv` of 1 KB seen | Error-There-are-no-plot-or-publish-details article |
 
@@ -138,4 +139,9 @@ Owners resolve to the profile from SYSTEM through `Win32_Process.GetOwnerSid` on
    report-only runs), to re-tune D10.
 5. Whether Revit's journal cleanup ever touches `Journals\Archive\` (expected not: it manages
    `journal.*` files only) and a gap-free archive sequence after the pilot (D18).
-6. Civil 3D and other verticals on a machine that has them.
+6. Civil 3D and other verticals on a machine that has them (the share-safe diagnostic,
+   `Measure-AutodeskFootprint.ps1 -Diagnostic`, collects this from users).
+7. `AcetMoveBak` on a machine where MOVEBAK is in use: key and value as stored, and the size,
+   count and age of `*.bak` in the folder, to grade `autocad.movebak` (D27) M.
+8. Revit workshared local copies (timestamped old locals and `_backup` folders) where users
+   keep them outside Documents and OneDrive: whether they are worth a category.

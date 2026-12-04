@@ -1,6 +1,6 @@
 # Everything the engine learns about the machine comes through these functions so tests can
 # replace them (profiles, processes, free space, last-access tracking, installed Revit years,
-# machine paths).
+# machine paths, drive types, AutoCAD MOVEBAK settings).
 
 function Get-DLProfile
 {
@@ -161,6 +161,77 @@ function Get-DLDesktopConnectorWorkspace
         {
             Write-Verbose ('No WorkspaceLocation at {0}' -f $key)
         }
+    }
+}
+
+function Get-DLAutoCadMoveBak
+{
+    <#
+        .SYNOPSIS
+            The AutoCAD MOVEBAK folders of one loaded user hive: AcetMoveBak under every
+            release and product's FixedProfile\General, unexpanded (the caller expands them
+            against the owning profile, never the account running the engine). Never loads a
+            hive: a signed-out user's settings are not read.
+
+        .OUTPUTS
+            Key (release\product, for example R25.0\ACAD-8101:409) and Value (raw text).
+    #>
+    param ([Parameter(Mandatory)] [string]$Sid)
+
+    $base = $null
+    $root = $null
+    try
+    {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::Users, [Microsoft.Win32.RegistryView]::Registry64)
+        $root = $base.OpenSubKey(('{0}\Software\Autodesk\AutoCAD' -f $Sid), $false)
+        if (-not $root) { return }
+        foreach ($release in $root.GetSubKeyNames())
+        {
+            $releaseKey = $root.OpenSubKey($release, $false)
+            if (-not $releaseKey) { continue }
+            try
+            {
+                foreach ($product in $releaseKey.GetSubKeyNames())
+                {
+                    $general = $releaseKey.OpenSubKey(($product + '\FixedProfile\General'), $false)
+                    if (-not $general) { continue }
+                    try
+                    {
+                        $value = $general.GetValue('AcetMoveBak', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                        if ($value) { [pscustomobject]@{ Key = ('{0}\{1}' -f $release, $product); Value = [string]$value } }
+                    }
+                    finally { $general.Dispose() }
+                }
+            }
+            finally { $releaseKey.Dispose() }
+        }
+    }
+    catch
+    {
+        Write-Verbose ('AutoCAD settings of {0} not read: {1}' -f $Sid, $_.Exception.Message)
+    }
+    finally
+    {
+        if ($root) { $root.Dispose() }
+        if ($base) { $base.Dispose() }
+    }
+}
+
+function Test-DLFixedDrive
+{
+    # SR-6: a folder on a network, removable or optical drive is never a target.
+    [OutputType([bool])]
+    param ([Parameter(Mandatory)] [string]$Path)
+
+    try
+    {
+        $root = [System.IO.Path]::GetPathRoot($Path)
+        if (-not $root -or $root.StartsWith('\\')) { return $false }
+        return ((New-Object System.IO.DriveInfo $root).DriveType -eq [System.IO.DriveType]::Fixed)
+    }
+    catch
+    {
+        return $false
     }
 }
 

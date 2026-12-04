@@ -180,6 +180,10 @@ function Get-DLReasonText
         'Reparse' { return 'A link to another location, which is never followed.' }
         'OutsideAnchor' { return 'Its folder moved or changed.' }
         'InstallSource' { return 'An installed product still refers to it.' }
+        'ProtectedPath' { return 'In a folder DeadLoad never enters, such as Documents, Desktop or OneDrive.' }
+        'NotLocal' { return 'Not on a local drive, so it is never cleaned.' }
+        'OutsideProfile' { return 'The AutoCAD backup folder is outside the user''s profile; an administrator must list it to include it.' }
+        'Unresolved' { return 'The AutoCAD backup folder setting could not be read as a folder.' }
         'NotSelected' { return 'No longer matches the cleanup rule.' }
         'ReportOnly' { return 'Report-only mode is on, so nothing was deleted.' }
         'Budget' { return 'The cleanup reached its time or size limit.' }

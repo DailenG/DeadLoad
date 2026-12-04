@@ -112,6 +112,11 @@ function ConvertTo-DLSettingValue
         {
             $text = [string]$Raw
             if ($text.Length -gt 1024) { return (& $fail 'longer than 1024 characters') }
+            if ($Entry.Validate -eq 'FolderList')
+            {
+                $folders = ConvertFrom-DLFolderList -Text $text
+                if ($folders.Error) { return (& $fail $folders.Error) }
+            }
             return @{ Ok = $true; Value = $text; Error = $null }
         }
     }

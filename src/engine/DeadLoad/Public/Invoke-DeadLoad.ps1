@@ -217,6 +217,8 @@ function Invoke-DeadLoad
             if ($definition.Scope -eq 'User') { $scopes = $profiles }
             $items = New-Object 'System.Collections.Generic.List[object]'
             $groups = New-Object 'System.Collections.Generic.List[object]'
+            # A folder named for every profile (a machine path in a user category, D27) is one group.
+            $seenRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             foreach ($userProfile in $scopes)
             {
                 $tokens = Get-DLTokenMap -UserProfile $userProfile
@@ -226,21 +228,26 @@ function Invoke-DeadLoad
                 $protectedPaths += @(Get-DLDesktopConnectorWorkspace -Sid $sid)
                 $protectedPaths = @($protectedPaths | Where-Object { $_ })
 
-                foreach ($template in $definition.Roots)
+                $templates = @($definition.Roots)
+                if ($definition.RootSource -eq 'AutoCadMoveBak') { $templates = @(Get-DLMoveBakTemplate -Run $run -Category $entry.Id -Settings $entry.Settings -UserProfile $userProfile -Tokens $tokens) }
+                foreach ($template in $templates)
                 {
                     foreach ($root in @(Resolve-DLRoot -Template $template -Tokens $tokens -Run $run -Category $entry.Id -ProtectedPath $protectedPaths))
                     {
+                        if (-not $seenRoots.Add($root.Path)) { continue }
                         if ($definition.RootFilter -eq 'RevitYearNotInstalled')
                         {
                             if ($null -eq $installedYears) { $installedYears = @(Get-DLInstalledRevitYear) }
                             if (-not $root.Version -or $installedYears -contains $root.Version) { continue }
                         }
+                        # A root outside the profile belongs to no single user: no owner to guard.
+                        $owned = ($userProfile -and (Test-DLPathUnder -Path $root.Path -Parent $userProfile.Path))
                         $group = [pscustomobject]@{
                             Path        = $root.Path
                             Anchor      = $root.Anchor
                             Version     = $root.Version
-                            Sid         = $sid
-                            ProfilePath = $(if ($userProfile) { $userProfile.Path } else { $null })
+                            Sid         = $(if ($owned) { $sid } else { $null })
+                            ProfilePath = $(if ($owned) { $userProfile.Path } else { $null })
                             Touched     = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase))
                         }
                         $groups.Add($group)
@@ -253,6 +260,7 @@ function Invoke-DeadLoad
                     }
                 }
             }
+            if ($definition.RootSource -eq 'AutoCadMoveBak') { Save-DLMoveBakState -Run $run -Profiles $profiles }
             $entry.Items = $items.ToArray()
             $entry.Groups = $groups.ToArray()
             foreach ($item in $entry.Items)

@@ -59,6 +59,7 @@ override), **Open** (needs the owner before the phase that uses it).
 | D24 | Review run semantics (User mode with `-Category`): deletion only; a pressure-only category (`RoutineAction None`, PacCache D9) is offered at its `PressureAgeDays` (the age it is given up under pressure) with the Newest basis; `Tray.CleanTempMinAgeDays` raises a non-zero `AgeDays` and is applied as protection (`MinAgeHours` at least that many days), so no rule can select a newer item; `ActivateBelow*`, budgets, guards and protections apply as in any run; no pressure phase; current profile only. | Accepted (design slice 3, 2026-11-04) | The user's own request should not wait for pressure, but must not reach past what an administrator would give up under pressure. |
 | D25 | Restricted categories never take part in any user-started cleanup: not in the review (D22) and not in "Clean my temp files" (`CleanTemp`, User mode without `-Category`). The engine skips a Restricted (or untiered) category in every User run whatever its `UserAction` flag, and `autocad.recovery` no longer carries `UserAction`, so `CleanTemp` runs `user.temp` only by default. | Accepted (owner, 2026-11-04) | Recovery data and records are never one click from deletion, from any entry point. |
 | D26 | `analysis.json` and `last-cleanup.json` hold the user's own full paths (the review must show them) and live only in the user's own `%LOCALAPPDATA%\DeadLoad`. The per-item plan (`Invoke-DeadLoad -IncludePlan`) is added to the returned summary only after the run report and events are written, so `runs\<runId>.json`, `last-user-action.json` and the event log keep the profile aliases (section 10). | Accepted (design slice 3, 2026-11-04) | Reports that may be collected centrally never carry user names; the user's own review file is theirs. |
+| D27 | `autocad.movebak`: AutoCAD drawing backups (`*.bak`) in the folder the MOVEBAK command sends them to, deleted when not modified for 30 days. **Off** by default, **Restricted**, not process-guarded, no pressure rule. Only `*.bak` directly in each folder (not recursive); `*.bak` is lifted from the protected patterns in this category and nowhere else, every other protection (protected paths such as Documents, Desktop and OneDrive, reparse checks, the re-checking delete primitive) applies. Folders come from two sources: the category's `Folders` setting (semicolon-separated `{Token}\...` templates or local fixed-drive paths; network paths, wildcards and `..` rejected with 3002), and, with `ReadUserSetting` (default 1), each signed-in user's `AcetMoveBak` value (`HKU\<SID>\Software\Autodesk\AutoCAD\R<n>\<product>\FixedProfile\General`, expanded against that user's profile). A folder from `AcetMoveBak` is used only when it lies inside that user's own profile (skip reason `OutsideProfile` otherwise). Folders read from a loaded hive are remembered per SID in `%ProgramData%\DeadLoad\state\movebak.json` (as `{UserProfile}\...` templates) and used while the user is signed out; a hive is never loaded. A folder named for every profile is one group. | Accepted (owner, 2026-12-04) | Requested for a deployment that uses MOVEBAK to keep backups out of OneDrive-synchronized folders, where they piled up. A backup is the previous saved version of a drawing (recovery data), hence off and Restricted. `AcetMoveBak` is user-writable, so trusting it outside the profile would let a standard user point a SYSTEM deletion of `*.bak` at another user's or a shared folder; an administrator lists such folders instead. Not guarded: the selected files are unchanged for 30 days, AutoCAD only replaces a backup when its drawing is saved, and the delete primitive skips anything changed or locked at action time, while a guard would exempt users who never close AutoCAD. Remembered folders cover the many weekly runs that start after a reboot with nobody signed in. |
 
 ## 3. Repository layout
 
@@ -88,6 +89,7 @@ Installed layout:
 %ProgramFiles%\DeadLoad\policy\DeadLoad.admx, en-US\DeadLoad.adml
 %ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1   read-only probe; -Diagnostic writes the share-safe zip
 %ProgramData%\DeadLoad\  last-run.json  runs\<runId>.json  logs\deadload-YYYYMMDD.log
+                         state\movebak.json   remembered MOVEBAK folders per SID (D27)
 %LOCALAPPDATA%\DeadLoad\ last-user-action.json  logs\   (tray / user-context actions)
                          analysis.json  last-cleanup.json   (cleanup review, D23, D26)
 ```
@@ -147,7 +149,9 @@ Registry layout (policy and local share it):
                              Destination, ActivateBelowGB, ActivateBelowPercent,
                              MinAgeHours, ProtectNewest,
                              PressureEnabled, PressureTier, PressureAction, PressureAgeDays,
-                             PressureKeepNewest
+                             PressureKeepNewest; per category only: ShelfCapacity,
+                             ShelfLifeDays (revit.ini.journalshelf), Folders,
+                             ReadUserSetting (autocad.movebak, D27)
 ...\DeadLoad\CustomTargets   one value per target: name = id, data =
                              "Path=<template>;Include=*.log;Unit=File;AgeDays=30;Action=Delete"
 ...\DeadLoad\Tray            ShowTray, AllowCleanTemp, AllowRequestCleanup, AllowCollectLogs,
@@ -220,6 +224,7 @@ when its paths are M; an M category may still ship off for the reason given.
 | `autocad.graphicscache` | User | Review | `{LocalAppData}\Autodesk\AutoCAD *\R*\*\GraphicsCache`, `{LocalAppData}\Autodesk\C3D *\*\GraphicsCache` | File | 24 h | Delete after 30 d | 2: Delete, 7 d | Off | M (parent folder; at most 34 MB of `*.acdsgccache` per user and year), D (folder name): too small to justify a default rule |
 | `autocad.recovery` | User | Restricted | `{Temp}` top level: `*.sv$`, `*.ac$` | File | 72 h | Delete after 30 d | 2: Delete, 7 d | Off | D (`*.sv$` none found; `*.ac$` found, 0 bytes) |
 | `autocad.errorlogs` | User | Routine | `{Temp}` and `{LocalAppData}\CrashDumps`: `acad*.err`, `acadstk*.dmp`, `acad*.dmp` | File | 24 h | Delete after 30 d | 2: Delete, 7 d | Off | D (none found; `CrashDumps` is capped at 10 dumps by Windows Error Reporting) |
+| `autocad.movebak` | User | Restricted | `*.bak` directly in each MOVEBAK folder: the `Folders` setting and each user's own `AcetMoveBak` inside their profile (D27) | File | 24 h | Delete after 30 d (Modified) | none | Off (D27) | F (`AcetMoveBak` registry value), D (MOVEBAK command); not yet measured |
 | `autodesk.cer` | User | Routine | `{LocalAppData}\Autodesk\CER` (items: the `<hash>` crash-signature folders) | Folder | 24 h, newest 5 | Delete after 30 d (Newest) | 2: Delete, 7 d | On | M (up to 329 MB per profile) |
 | `autodesk.installlogs` | User | Routine | `{LocalAppData}\Autodesk\ODIS`: `*.log`, `*.log.*` (excluding `IHT\`) | File | 24 h, newest 5 | Delete after 90 d (Modified) | 2: Delete, 30 d | On | M (up to 365 MB per profile, mostly over 90 d) |
 | `autodesk.installers` | Machine | Restricted | `{SystemDrive}\Autodesk\*` (never `Network License Manager`, never an `InstallSource`) | Folder | 90 d | none | 4: Delete, 90 d | Off (D8) | M (`WI`, `Access`; 1 to 3 `InstallSource` references per host) |
@@ -235,16 +240,18 @@ PacCache). **Restricted**: `revit.journals` and `revit.journals.archive` (suppor
 can hold model backups, D16, compressed and expired by the scheduled runs), `revit.ini.journalshelf`
 (a setting change, not files), `revit.collabcache` (can hold saved but unsynchronized cloud work,
 D7), `revit.oldversions` (a records decision, see its row), `autocad.recovery` (automatic saves
-that recover a drawing after a crash) and `autodesk.installers` (updates, repairs and reinstalls
-may need them, D8; also machine-wide). `windows.temp` is Routine but machine-wide, so it is never
-in a user's review either.
+that recover a drawing after a crash), `autocad.movebak` (the previous saved version of each
+drawing, D27) and `autodesk.installers` (updates, repairs and reinstalls may need them, D8; also
+machine-wide). `windows.temp` is Routine but machine-wide, so it is never in a user's review
+either.
 
 Machine defaults (D10): floor 5 % or 30 GB, target 8 % or 45 GB (larger of each pair, in
 bytes); time budget 20 min; no byte cap; 100,000 items per run; Maintenance weekly Sunday 03:00
 with "start when available"; PressureCheck daily 12:30 plus System event 2013 (low disk).
 
-Protected patterns (all categories except `revit.collabcache`): `*.rvt *.rfa *.rte *.rft *.dwg
-*.dwt *.dws *.dxf *.bak *.nwd *.nwf *.nwc *.ifc *.pdf`. Protected paths (never entered):
+Protected patterns (all categories except `revit.collabcache`, and `*.bak` except in
+`autocad.movebak`, D27): `*.rvt *.rfa *.rte *.rft *.dwg *.dwt *.dws *.dxf *.bak *.nwd *.nwf
+*.nwc *.ifc *.pdf`. Protected paths (never entered):
 `{UserProfile}\DC`, `{UserProfile}\ACCDocs`, `{UserProfile}\BIM 360`, `{UserProfile}\Documents`,
 `{UserProfile}\Desktop`, `{UserProfile}\OneDrive*`, and any Desktop Connector `WorkspaceLocation`
 from `HKLM`/`HKCU\SOFTWARE\Autodesk\Desktop Connector Advanced Settings`.
