@@ -91,8 +91,10 @@ The defaults, with report-only explicitly off:
 
 Setting `ReportOnly` to `0` in policy, rather than leaving it not configured, matters when the
 package was installed with `/ReportOnly`: that parameter writes the local value
-`HKLM\SOFTWARE\DeadLoad\ReportOnly` = 1, which stays until removed. Policy wins over the local
-value, so the GPO ends the pilot on every machine at once.
+`HKLM\SOFTWARE\DeadLoad\ReportOnly` = 1, which stays until removed (`Reset-DeadLoadSetting -Name
+General\ReportOnly`, or an upgrade with `/ReportOnly:0`). Policy wins over the local value, so the
+GPO ends the pilot on every machine at once. A machine without Group Policy leaves report-only
+with `Set-DeadLoadSetting -Name General\ReportOnly -Value 0` (elevated).
 
 ## Apply
 

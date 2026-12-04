@@ -61,6 +61,13 @@ All notable changes to DeadLoad are recorded here. The format follows
 - The README, website, DeadLoad window and Chocolatey package state that DeadLoad is not
   affiliated with Autodesk, name the Autodesk trademarks, and say there is no warranty.
 - Contribution terms: contributions are licensed under MIT, with a DCO sign-off.
+- `Set-DeadLoadSetting`, `Reset-DeadLoadSetting`, `Get-DeadLoadCategory`,
+  `Enable-DeadLoadCategory` and `Disable-DeadLoadCategory` change DeadLoad settings on one machine
+  without Group Policy or regedit. Values are checked like policy values, schedule changes reach
+  the scheduled tasks at once, and Group Policy still wins (with a warning). Event 1004 records
+  every local change: setting, old and new value, and who changed it.
+- Chocolatey `/ReportOnly:0` (or `/ReportOnly:false`) removes the local report-only value, so
+  leaving report-only needs no regedit.
 
 ### Changed
 

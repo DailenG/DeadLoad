@@ -58,7 +58,7 @@ order, every step idempotent:
    content is never touched.
 4. Event source `DeadLoad` in the Application log is registered if missing.
 5. `HKLM\SOFTWARE\DeadLoad`: `Version` and `InstallPath` (REG_SZ); `ReportOnly` = 1 (REG_DWORD)
-   with `/ReportOnly`.
+   with `/ReportOnly`, removed with `/ReportOnly:0`.
 6. Tray: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` value `DeadLoadTray` = the quoted
    exe path, unless `/NoTray` (which removes the value). A running tray is never stopped.
 7. `/InstallAdmxLocally`: `DeadLoad.admx` and `en-US\DeadLoad.adml` into
@@ -73,7 +73,7 @@ No step restarts the machine or interrupts a signed-in user.
 | Parameter | Install / upgrade | Uninstall |
 |---|---|---|
 | `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
-| `/ReportOnly` | Sets local `ReportOnly` = 1: scan, plan and report, delete nothing. Without it an existing value is left as it is (remove it by hand or set the policy). | - |
+| `/ReportOnly` | Sets local `ReportOnly` = 1: scan, plan and report, delete nothing. `/ReportOnly:0` (or `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is. | - |
 | `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
 | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad` and the whole `HKLM\SOFTWARE\DeadLoad` key. |
 
@@ -132,6 +132,7 @@ Application log, source `DeadLoad`:
 | 1001 | Info / Warning / Error | Run summary; the message ends with the summary JSON |
 | 1002 | Info | Category result |
 | 1003 | Info | Effective configuration with sources |
+| 1004 | Info | A local setting changed (section 11): name, old and new value, the Windows account and the command |
 | 2000 | Warning | Disk pressure entered (free, floor) |
 | 2001 | Info | Pressure target reached |
 | 2002 | Warning | Pressure target not reachable |
@@ -143,6 +144,7 @@ Application log, source `DeadLoad`:
 | 4000 | Info | OnDemand run requested |
 | 4001 | Info | User temp cleanup (tray) |
 | 4002 | Info | Support bundle created (tray) |
+| 4003 | Info | User cleanup review (tray Clean): result, categories, deleted, skipped, freed bytes |
 
 `%ProgramData%\DeadLoad` holds the run reports (`Result` is Success, Partial, Failed, Skipped or
 Disabled; times are ISO 8601 UTC):
@@ -236,6 +238,7 @@ menu and notifications, and opening the templates in `gpedit.msc`. Those stay ma
    deadload -y --force --params "'/X'"`:
    - `/NoTray`: the Run value is removed;
    - `/ReportOnly`: `ReportOnly` = 1 and a run deletes nothing (summary `ReportOnly` true);
+     then `/ReportOnly:0`: the value is gone and a run acts again;
    - `/InstallAdmxLocally`: the templates are in `%SystemRoot%\PolicyDefinitions` and open in
      `gpedit.msc`.
 8. **Uninstall**: `choco uninstall deadload -y`. Tasks, the task folder, the Run value, the event
@@ -266,8 +269,8 @@ Windows structure (projects, hubs, models, people) replaced by `{h:xxxxxxxx}`, a
 made up for that run and discarded. README.txt explains this to the user.
 
 - **A user runs it** from the folder holding the script (download
-  `https://raw.githubusercontent.com/DailenG/DeadLoad/main/tools/Measure-AutodeskFootprint.ps1`
-  or use the installed copy):
+  `https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1`,
+  the copy attached to the latest release from 0.2.0 on, or use the installed copy):
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic`.
   They attach the zip to the "AutoCAD / Civil 3D feedback" issue form or email it to whoever
   deployed DeadLoad.
@@ -280,3 +283,68 @@ made up for that run and discarded. README.txt explains this to the user.
 - Without `-Diagnostic`, the probe keeps its field-measurement behavior (all profiles when run
   elevated or as SYSTEM, raw JSON on the output stream); `-ShareSafe` and `-CurrentUserOnly` can
   be added separately.
+
+## 11. Change settings on one machine
+
+Without Group Policy (a standalone machine, Windows Home, a small office) or to tune one machine,
+an administrator changes any catalog setting with the engine's cmdlets (D28). They write the local
+layer `HKLM\SOFTWARE\DeadLoad` only, never `HKLM\SOFTWARE\Policies\DeadLoad`. Run them from an
+elevated PowerShell (Windows PowerShell 5.1 or PowerShell 7); without administrator rights they
+stop with an error and write nothing. `-WhatIf` previews a change without rights or writes.
+
+```powershell
+Import-Module "$env:ProgramFiles\DeadLoad\engine\DeadLoad\DeadLoad.psd1"
+```
+
+| Command | Does |
+|---|---|
+| `Set-DeadLoadSetting -Name <name> -Value <value>` | Writes one setting. The value is checked against the same catalog the engine reads (type, range, allowed values); an unknown name or an invalid value is an error and nothing is written. |
+| `Reset-DeadLoadSetting -Name <name[]>` | Removes local values, so policy or the shipped default applies again. |
+| `Get-DeadLoadCategory [-Id <id[]>]` | Lists the categories: `Id`, `DisplayName`, `Risk`, `Enabled` and `EnabledSource` (Policy, Local, Default). Needs no elevation. |
+| `Enable-DeadLoadCategory -Id <id[]>` / `Disable-DeadLoadCategory -Id <id[]>` | Sets `Categories\<id>\Enabled` to 1 or 0. An unknown id is an error; a custom target id (`custom.<name>`) is accepted. |
+
+Names are `General\<name>` (or just `<name>`), `Pressure\<name>`, `Schedule\<name>`,
+`Tray\<name>` and `Categories\<id>\<name>`, the same names `Get-DeadLoadConfiguration -Trace`
+shows; the Group Policy templates describe each one. On/off settings take 0 or 1 (`$true` and
+`$false` work too), times `HH:mm`, days comma-separated day names.
+
+Each command returns one row per setting: `Name`, `OldValue` (the local value before, empty when
+none), `NewValue`, `EffectiveValue` and `EffectiveSource`. A value that is already set is not
+rewritten, so the commands are safe to run again from an Intune remediation or an RMM script.
+
+Examples:
+
+```powershell
+# Leave report-only mode (for example after installing with /ReportOnly).
+Set-DeadLoadSetting -Name General\ReportOnly -Value 0
+# or remove the local value so the shipped default (off) applies:
+Reset-DeadLoadSetting -Name General\ReportOnly
+
+# Move the weekly maintenance run to Monday and Thursday at 04:00.
+Set-DeadLoadSetting -Name Schedule\MaintenanceDays -Value 'Monday,Thursday'
+Set-DeadLoadSetting -Name Schedule\MaintenanceTime -Value '04:00'
+
+# Clean AutoCAD drawing backups (MOVEBAK) kept in a profile folder and on a data drive.
+Set-DeadLoadSetting -Name Categories\autocad.movebak\Folders -Value '{UserProfile}\CAD Backups;D:\CAD\Backups'
+Enable-DeadLoadCategory -Id autocad.movebak
+
+# What is on, and why.
+Get-DeadLoadCategory | Format-Table
+```
+
+`Schedule\*` settings and `General\TimeBudgetMinutes` (which sets each task's time limit)
+re-apply the scheduled tasks at once on an installed machine, and the command says so; the next
+run's own re-apply stays as a repair. Without the tasks (a development copy) the value is only
+written.
+
+**Policy wins.** When Group Policy sets the same setting, the local value is still saved, but a
+warning says policy wins and shows the effective value; the local value applies only once the
+policy is removed. Tray settings also follow user policy for the signed-in user. Check the result
+with `Get-DeadLoadConfiguration -Trace`.
+
+Every change writes event 1004 (Application log, source `DeadLoad`) with the setting name, the
+old and new value, the Windows account and the command that made it. A value that did not change
+writes no event.
+
+The Chocolatey package has one shortcut: `/ReportOnly:0` removes the local `ReportOnly` value
+(section 3).

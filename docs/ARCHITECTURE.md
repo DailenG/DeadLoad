@@ -124,6 +124,9 @@ Public commands (module `DeadLoad`):
 | `Get-DeadLoadStatus` | Free space, pressure state, last run summary (reads `last-run.json`; does not scan). |
 | `Export-DeadLoadSupportBundle [-Days 7] [-Destination <dir>]` | Current user: zip journals, worker logs, dumps, AutoCAD error logs and CER reports from the last N days, plus `diagnostic.json` (the share-safe footprint from the installed probe; a warning when it cannot be added). Read-shares open files. Returns the zip `FileInfo`. |
 | `Sync-DeadLoadSchedule` | Re-applies task triggers from the effective schedule settings (D15). |
+| `Set-DeadLoadSetting -Name <name> -Value <v>` / `Reset-DeadLoadSetting -Name <name[]>` | Write or remove one local value in `HKLM\SOFTWARE\DeadLoad`, validated by the settings catalog; never the Policies key; warns when policy wins; schedule settings and `TimeBudgetMinutes` re-apply the tasks; event 1004 per change (D28). Returns `Name, OldValue, NewValue, EffectiveValue, EffectiveSource`. |
+| `Get-DeadLoadCategory [-Id <id[]>]` | Categories with `Id, DisplayName, Risk, Enabled, EnabledSource`. |
+| `Enable-DeadLoadCategory -Id <id[]>` / `Disable-DeadLoadCategory -Id <id[]>` | `Categories\<id>\Enabled` = 1 / 0 through `Set-DeadLoadSetting`. |
 
 Modes:
 
@@ -324,6 +327,7 @@ logs to file only and the summary says so).
 | 1001 | Info / Warning / Error | Run summary; message ends with the summary JSON |
 | 1002 | Info | Category result |
 | 1003 | Info | Effective configuration with sources |
+| 1004 | Info | Local setting changed: name, old and new value, Windows account, command (D33) |
 | 2000 | Warning | Disk pressure entered (free, floor) |
 | 2001 | Info | Pressure target reached |
 | 2002 | Warning | Pressure target not reachable (eligible items exhausted) |
@@ -432,7 +436,7 @@ Chocolatey package `deadload` (version = engine version):
   remove `%ProgramFiles%\Get-FreeSpace` remnants).
 - `chocolateyUninstall.ps1`: remove tasks, Run key, event source; keep logs and archives unless
   `/PurgeData`.
-- Parameters: `/NoTray`, `/ReportOnly` (sets local `ReportOnly=1`), `/InstallAdmxLocally`,
+- Parameters: `/NoTray`, `/ReportOnly` (sets local `ReportOnly=1`; `/ReportOnly:0` removes it), `/InstallAdmxLocally`,
   `/PurgeData`.
 - Scripts are invoked with `-File`, never inline `-Command`.
 - Every `.ps1`, `.psm1`, `.psd1` and `.exe` is signed and verified before `choco pack`.

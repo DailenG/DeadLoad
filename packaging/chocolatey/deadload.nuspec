@@ -22,7 +22,7 @@
 Package parameters:
 
 * `/NoTray` - do not start the tray at sign-in.
-* `/ReportOnly` - set the local ReportOnly value: plan and report, delete nothing.
+* `/ReportOnly` - set the local ReportOnly value: plan and report, delete nothing. `/ReportOnly:0` removes it.
 * `/InstallAdmxLocally` - copy the ADMX and ADML into the local PolicyDefinitions folder.
 * `/PurgeData` - on uninstall, also remove reports, logs and local settings.
 

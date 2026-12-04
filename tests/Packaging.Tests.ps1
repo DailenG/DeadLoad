@@ -85,9 +85,10 @@ Describe 'Chocolatey nuspec' {
 
 Describe 'Get-DLPackageOptions' {
 
-    It 'defaults every switch to false' {
+    It 'defaults every switch to false and ReportOnly to not given' {
         $options = Get-DLPackageOptions -Parameters @{}
-        foreach ($name in 'NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData') { $options.$name | Should -BeFalse }
+        foreach ($name in 'NoTray', 'InstallAdmxLocally', 'PurgeData') { $options.$name | Should -BeFalse }
+        $options.ReportOnly | Should -BeNullOrEmpty
     }
 
     It 'turns on /<Name> alone' -ForEach @(
@@ -95,10 +96,19 @@ Describe 'Get-DLPackageOptions' {
     ) {
         # Get-PackageParameters returns a bare switch as the string 'true'.
         $options = Get-DLPackageOptions -Parameters @{ $Name = 'true' }
-        foreach ($other in 'NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData')
+        foreach ($other in 'NoTray', 'InstallAdmxLocally', 'PurgeData')
         {
             $options.$other | Should -Be ($other -eq $Name)
         }
+        if ($Name -eq 'ReportOnly') { $options.ReportOnly | Should -BeTrue } else { $options.ReportOnly | Should -BeNullOrEmpty }
+    }
+
+    It 'reads /ReportOnly:<Text> as an explicit off' -ForEach @(
+        @{ Text = '0' }, @{ Text = 'false' }, @{ Text = 'no' }
+    ) {
+        $options = Get-DLPackageOptions -Parameters @{ ReportOnly = $Text }
+        $options.ReportOnly | Should -BeOfType [bool]
+        $options.ReportOnly | Should -BeFalse
     }
 
     It 'reads names case-insensitively and explicit values' {
@@ -445,7 +455,7 @@ Describe 'Local registry and tray Run value' {
     AfterEach { if (Test-Path -LiteralPath $script:TestKey) { Remove-Item -LiteralPath $script:TestKey -Recurse -Force } }
 
     It 'writes Version and InstallPath as strings and ReportOnly as a DWORD' {
-        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\Program Files\DeadLoad' -ReportOnly -Confirm:$false
+        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\Program Files\DeadLoad' -ReportOnly $true -Confirm:$false
         $key = Get-Item -LiteralPath $script:Local
         $key.GetValue('Version') | Should -Be '0.1.0'
         $key.GetValueKind('Version') | Should -Be 'String'
@@ -455,14 +465,22 @@ Describe 'Local registry and tray Run value' {
     }
 
     It 'keeps a ReportOnly value an administrator set when /ReportOnly is not given' {
-        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\X' -ReportOnly -Confirm:$false
+        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\X' -ReportOnly $true -Confirm:$false
         Set-DLLocalRegistry -Path $script:Local -Version '0.2.0' -InstallPath 'C:\X' -Confirm:$false
         (Get-Item -LiteralPath $script:Local).GetValue('ReportOnly') | Should -Be 1
         (Get-Item -LiteralPath $script:Local).GetValue('Version') | Should -Be '0.2.0'
     }
 
+    It 'removes the local ReportOnly value for /ReportOnly:0 and tolerates its absence' {
+        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\X' -ReportOnly $true -Confirm:$false
+        Set-DLLocalRegistry -Path $script:Local -Version '0.2.0' -InstallPath 'C:\X' -ReportOnly $false -Confirm:$false
+        @((Get-Item -LiteralPath $script:Local).GetValueNames()) | Should -Not -Contain 'ReportOnly'
+        Set-DLLocalRegistry -Path $script:Local -Version '0.2.0' -InstallPath 'C:\X' -ReportOnly $false -Confirm:$false
+        @((Get-Item -LiteralPath $script:Local).GetValueNames()) | Should -Not -Contain 'ReportOnly'
+    }
+
     It 'uninstall removes the package values, keeps other local settings, and purges on request' {
-        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\X' -ReportOnly -Confirm:$false
+        Set-DLLocalRegistry -Path $script:Local -Version '0.1.0' -InstallPath 'C:\X' -ReportOnly $true -Confirm:$false
         Remove-DLLocalRegistry -Path $script:Local -Confirm:$false | Should -Be 'Kept'
         $names = @((Get-Item -LiteralPath $script:Local).GetValueNames())
         $names -join ',' | Should -Be 'ReportOnly'

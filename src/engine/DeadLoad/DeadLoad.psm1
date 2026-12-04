@@ -22,4 +22,9 @@ Export-ModuleMember -Function @(
     'Get-DeadLoadStatus'
     'Export-DeadLoadSupportBundle'
     'Sync-DeadLoadSchedule'
+    'Set-DeadLoadSetting'
+    'Reset-DeadLoadSetting'
+    'Get-DeadLoadCategory'
+    'Enable-DeadLoadCategory'
+    'Disable-DeadLoadCategory'
 )

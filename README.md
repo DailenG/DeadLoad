@@ -107,6 +107,12 @@ later is meant to work, and verifying it is planned. Package parameters, upgrade
 monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
 [docs/RELEASING.md](docs/RELEASING.md).
 
+To leave report-only later, run `Set-DeadLoadSetting -Name General\ReportOnly -Value 0` in an
+elevated PowerShell (or upgrade with `--params "'/ReportOnly:0'"`). Other settings, the schedule
+and categories change the same way without Group Policy: `Set-DeadLoadSetting`,
+`Enable-DeadLoadCategory`, `Get-DeadLoadCategory` ([docs/OPERATIONS.md](docs/OPERATIONS.md)
+section 11). Group Policy, where used, always wins.
+
 The Group Policy templates (ADMX and ADML) are also a separate download for a central store:
 `DeadLoad-PolicyTemplates-<version>.zip` from the latest release on the
 [Releases page](https://github.com/DailenG/DeadLoad/releases) (from 0.2.0 on).

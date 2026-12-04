@@ -55,19 +55,22 @@ function Get-DLPackageOptions
 {
     <#
         .SYNOPSIS
-            Normalizes Chocolatey package parameters (Get-PackageParameters output) into four
-            booleans: NoTray, ReportOnly, InstallAdmxLocally, PurgeData.
+            Normalizes Chocolatey package parameters (Get-PackageParameters output) into
+            NoTray, ReportOnly, InstallAdmxLocally and PurgeData.
 
         .DESCRIPTION
             A bare switch (/NoTray) arrives as the string 'true'. Names are case-insensitive.
             An unknown name is a warning (a typo must not fail a fleet upgrade); an unreadable
-            value is an error (a switch must never be guessed).
+            value is an error (a switch must never be guessed). ReportOnly is $null when not
+            given, because /ReportOnly:0 (clear the local value) must differ from leaving an
+            administrator's value alone; the others are $false when not given.
     #>
     [CmdletBinding()]
     param ([System.Collections.IDictionary]$Parameters = @{})
 
     $options = [ordered]@{}
     foreach ($name in $script:DLPackageSwitches) { $options[$name] = $false }
+    $options['ReportOnly'] = $null
 
     foreach ($key in @($Parameters.Keys))
     {
@@ -428,9 +431,10 @@ function Set-DLLocalRegistry
     <#
         .SYNOPSIS
             Writes the package's local values under HKLM\SOFTWARE\DeadLoad: Version and
-            InstallPath (REG_SZ), and ReportOnly = 1 (REG_DWORD) when asked. Without
-            -ReportOnly an existing ReportOnly value is left alone: an administrator may have
-            set it outside the package.
+            InstallPath (REG_SZ), and the ReportOnly package parameter: $true writes
+            ReportOnly = 1 (REG_DWORD), $false (/ReportOnly:0) removes the local value so runs
+            act again unless policy says otherwise, $null (not given) leaves an existing value
+            alone: an administrator may have set it outside the package.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param
@@ -438,14 +442,15 @@ function Set-DLLocalRegistry
         [string]$Path = 'HKLM:\SOFTWARE\DeadLoad',
         [Parameter(Mandatory)] [string]$Version,
         [Parameter(Mandatory)] [string]$InstallPath,
-        [switch]$ReportOnly
+        [Nullable[bool]]$ReportOnly
     )
 
     if (-not $PSCmdlet.ShouldProcess($Path, 'Write Version, InstallPath and package options')) { return }
     if (-not (Test-Path -LiteralPath $Path)) { $null = New-Item -Path $Path -Force }
     $null = New-ItemProperty -LiteralPath $Path -Name 'Version' -Value $Version -PropertyType String -Force
     $null = New-ItemProperty -LiteralPath $Path -Name 'InstallPath' -Value $InstallPath -PropertyType String -Force
-    if ($ReportOnly) { $null = New-ItemProperty -LiteralPath $Path -Name 'ReportOnly' -Value 1 -PropertyType DWord -Force }
+    if ($ReportOnly -eq $true) { $null = New-ItemProperty -LiteralPath $Path -Name 'ReportOnly' -Value 1 -PropertyType DWord -Force }
+    elseif ($ReportOnly -eq $false -and $null -ne (Get-Item -LiteralPath $Path).GetValue('ReportOnly')) { Remove-ItemProperty -LiteralPath $Path -Name 'ReportOnly' }
 }
 
 function Remove-DLLocalRegistry

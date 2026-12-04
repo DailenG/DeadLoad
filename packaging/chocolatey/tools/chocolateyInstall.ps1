@@ -6,7 +6,8 @@
         Runs elevated under Windows PowerShell 5.1 through choco. Every step is idempotent: an
         upgrade re-runs this same script. Package parameters:
             /NoTray              do not start the tray at sign-in (removes the Run value on upgrade)
-            /ReportOnly          set HKLM\SOFTWARE\DeadLoad ReportOnly = 1 (plan and report, delete nothing)
+            /ReportOnly          set HKLM\SOFTWARE\DeadLoad ReportOnly = 1 (plan and report, delete nothing);
+                                 /ReportOnly:0 removes that local value (runs act again unless policy says otherwise)
             /InstallAdmxLocally  copy the ADMX/ADML into %SystemRoot%\PolicyDefinitions
             /PurgeData           uninstall only; ignored here
         Never touches %ProgramData%\DeadLoad content or HKLM\SOFTWARE\Policies\DeadLoad.
@@ -77,8 +78,9 @@ Set-DLDataAcl -Path $dataDir -Confirm:$false
 Write-Host ('Event source DeadLoad: {0}' -f (Register-DLEventSource -Confirm:$false))
 
 # 5. Local registry values the engine and support read.
-Set-DLLocalRegistry -Version $version -InstallPath $installDir -ReportOnly:$options.ReportOnly -Confirm:$false
-if ($options.ReportOnly) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
+Set-DLLocalRegistry -Version $version -InstallPath $installDir -ReportOnly $options.ReportOnly -Confirm:$false
+if ($options.ReportOnly -eq $true) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
+elseif ($options.ReportOnly -eq $false) { Write-Host 'Local ReportOnly value cleared in HKLM\SOFTWARE\DeadLoad (policy, if set, still applies).' }
 
 # 6. Tray at sign-in. A running tray is never stopped: it keeps the old image until the
 #    user signs in again.
