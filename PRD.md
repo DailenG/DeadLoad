@@ -1,6 +1,7 @@
 # DeadLoad: Product Requirements
 
-Status: draft 0.1, 2026-11-03. Maintainer: Dailen Gunter.
+Status: revised 2026-12-04 (standalone and small-office users, local settings, installer, release
+criteria); applies to 0.2.0 onward. Maintainer: Dailen Gunter. Release plan: [ROADMAP.md](ROADMAP.md).
 
 > In structural engineering the dead load is the permanent weight a structure carries.
 > DeadLoad removes the dead load Autodesk products leave on engineering workstations,
@@ -20,12 +21,15 @@ answer a model-integrity question. Its code review is summarized in
 
 | User | Needs |
 |---|---|
+| Standalone engineer (local admin of their own PC, no domain, no management tools) | A double-click installer; a window to choose report-only or clean, the schedule and which categories; to see what happened; a diagnostic to send for help; never lose work |
+| Small office admin (a few PCs, workgroup or Intune) | The same installer with silent options; settings by script without Group Policy; a short admin guide |
 | Engineer / designer (standard user, no admin) | Enough free disk for Revit and AutoCAD; never lose models, drawings, or unsynchronized cloud work; a way to free space and send logs to support without calling IT |
 | IT / MSP technician | One package to deploy; Group Policy to tune; an RMM-readable status; no scripts to babysit |
 | Support / BIM manager | Revit journals kept long enough to answer "who did what to this model" |
 
-The first deployment is a structural engineering firm. Its specific values (feed URL, GPO
-values, share paths) live only in its GPO and its Chocolatey feed, never in this repository.
+1.0 serves them in this order: standalone engineer, small office admin, IT / MSP, contributors.
+Deployment-specific values (feed URLs, Group Policy values, share paths) live only in each
+organization's own configuration, never in this repository.
 
 ## 3. Goals
 
@@ -37,9 +41,13 @@ values, share paths) live only in its GPO and its Chocolatey feed, never in this
    target, protected minimums, and per-rule actions.
 4. No RMM dependency: own scheduled tasks; RMM only deploys and monitors.
 5. Every setting manageable by Group Policy, with local configuration and shipped defaults as
-   fallbacks, and the effective value and its source always visible.
+   fallbacks, and the effective value and its source always visible. Machines without Group Policy
+   change the local configuration through a supported command and the DeadLoad window; policy
+   always wins.
 6. A per-user tray app for self-service, with no admin rights.
-7. Distributed through Chocolatey, all code Authenticode-signed.
+7. Distributed as one signed per-machine MSI that every channel consumes (download, winget, Intune,
+   RMM, Group Policy software installation, a Chocolatey package wrapping it); all code
+   Authenticode-signed and timestamped.
 
 ## 4. Non-goals
 
@@ -88,18 +96,19 @@ values, share paths) live only in its GPO and its Chocolatey feed, never in this
 | ID | Requirement |
 |---|---|
 | FR-11 | Scheduled tasks: weekly Maintenance, daily PressureCheck (also triggered by low-disk events), and OnDemand that users may start but not edit. |
-| FR-12 | Schedule days and times are policy-controlled. |
+| FR-12 | Schedule days and times are set by policy or, without policy, by a machine administrator through the local settings (FR-24); a change applies to the tasks at once. |
 | FR-13 | Windows event log source with stable event IDs (ARCHITECTURE section 10). |
 | FR-14 | JSON last-run report readable by standard users and by an RMM without running the engine. |
+| FR-27 | A health check (`Test-DeadLoadHealth`) with an exit-code contract for RMM and Intune remediation: tasks present, last run recent and not failed, integrity intact. Per-mode status so a daily check never hides a failed weekly run. |
 
 ### 5.4 Tray app (per user, no admin)
 
 | ID | Requirement |
 |---|---|
-| FR-15 | Shows free space, last run time and result, and pressure state. |
-| FR-16 | Actions: clean my temp files; request a cleanup (starts OnDemand); collect my Revit/AutoCAD logs for support; open my journals folder; view last report. |
-| FR-17 | Low-disk and cleanup-completed notifications, policy-controlled. |
-| FR-18 | Every action can be hidden or disabled by user or machine policy. |
+| FR-15 | Shows free space, last run time and result, pressure state, the mode (report-only or clean) and the next scheduled cleanup; report-only is visible on every surface. A first-run notice explains what DeadLoad will do. |
+| FR-16 | Actions: clean my temp files; request a cleanup (starts OnDemand); collect my Revit/AutoCAD logs for support; create a diagnostic; open my journals folder; view last report; help and feedback. |
+| FR-17 | Low-disk and cleanup-completed notifications, policy-controlled; a user may turn their own notifications off below policy (ARCHITECTURE D30). |
+| FR-18 | User actions are gated by policy: `AllowCleanTemp` (clean my temp files and the cleanup review), `AllowRequestCleanup`, `AllowCollectLogs`, and `AllowChangeSettings` (the settings editor). Open journals, view report, diagnostic and help are always available. |
 
 ### 5.5 Configuration
 
@@ -107,12 +116,15 @@ values, share paths) live only in its GPO and its Chocolatey feed, never in this
 |---|---|
 | FR-19 | ADMX/ADML covering every setting: machine policy for the engine and tray, user policy for the tray. |
 | FR-20 | Precedence: policy > local configuration > shipped defaults. The effective value and its source are logged every run and available on demand. |
+| FR-24 | Local settings: a machine administrator changes any catalog setting in the local layer with `Set-DeadLoadSetting` / `Reset-DeadLoadSetting` and turns categories on and off with `Enable-/Disable-DeadLoadCategory`; the common settings (mode, schedule, categories, disk pressure, notifications) also from the DeadLoad window after one elevation prompt. Values policy sets are shown locked. Every change logs event 1004 (ARCHITECTURE D28). |
 
 ### 5.6 Packaging
 
 | ID | Requirement |
 |---|---|
-| FR-21 | Chocolatey package: install, upgrade, uninstall, package parameters. |
+| FR-21 | One signed per-machine MSI: Apps and features entry, Start menu entries, silent properties `NOTRAY`, `REPORTONLY` (1 on, 0 off), `INSTALLADMXLOCALLY`, `PURGEDATA`, standard exit codes, upgrades without a reboot; a Chocolatey package wraps it (ARCHITECTURE D29). Until the MSI ships (0.3.0), the Chocolatey package provides install, upgrade, uninstall and the same parameters. |
+| FR-25 | Every release is identified by one version (ARCHITECTURE D31), built from a tagged commit, signed, and published on GitHub Releases with checksums. |
+| FR-26 | A share-safe diagnostic that a user without DeadLoad can run by double-click, and installed users from the Start menu and the tray. |
 | FR-22 | All scripts, modules, data files and binaries Authenticode-signed. |
 | FR-23 | Retire the legacy Get-FreeSpace 1.3.5.0 MSI and its remnants. |
 
@@ -127,15 +139,19 @@ values, share paths) live only in its GPO and its Chocolatey feed, never in this
 | NFR-5 | Pester suite green on 5.1 and 7, including the safety tests listed in [docs/PLAN.md](docs/PLAN.md). |
 | NFR-6 | Install and uninstall need no reboot. |
 
-## 7. Success measures
+## 7. Success measures and release criteria
 
-- Pilot: after two weeks report-only and two weeks live, journals exist for the configured
-  retention on every pilot machine, archives are created, free space stays above the target,
-  and no protected item was touched (verified from the decision log).
-- Fleet: every workstation reports a successful weekly run; RMM alerts on failure events only.
+Release plan and per-milestone exit criteria: [ROADMAP.md](ROADMAP.md).
+
+- 0.3.0: a person who is not the maintainer installs, changes settings, creates a diagnostic and
+  uninstalls on a clean Windows 11 PC using only the user guide.
+- 1.0.0: at least 5 outside standalone installs from the preview; zero safety bugs (data loss,
+  privilege, protected-path deletion) in the last 4 weeks; no open P0 or P1 issue; the tested
+  Windows and Revit/AutoCAD versions published.
+- Fleets (when deployed by an organization): every workstation reports a successful weekly run;
+  monitoring alerts on failure events and stale runs only.
 
 ## 8. Decisions
 
-Resolved and proposed decisions, with rationale, are in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 2. Open items needing the owner are
-listed there under "Open".
+Decisions, with rationale and dates, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+section 2. Proposed and Open decisions each have a GitHub issue labeled `decision`.

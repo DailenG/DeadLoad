@@ -34,16 +34,13 @@ scheduled tasks, applies log-management style retention (age, count, size, share
 free-space floor and target), treats Revit journals as records, is configured by Group Policy,
 and gives each user a tray app for self-service.
 
-**Status: pre-release (0.1.0).** Engine, Group Policy templates, scheduler, tray app and the
-signed Chocolatey package are built and tested; defaults come from measurements on seven
-workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). Install (retiring a Chocolatey-
-installed Get-FreeSpace 1.3.5.0 MSI and its package record), upgrade with the tray running,
-package parameters, AllSigned, a standard user's actions, uninstall and purge pass in Windows
-Sandbox (83 checks). The DeadLoad window (Analyze, Review, Clean, Details, History, Settings,
-About) passed an on-screen test in Windows Sandbox in light and dark. Still open: the templates
-in `gpedit.msc`, a Narrator pass, a real high contrast theme and a second monitor at another DPI
-([docs/design/UI-NOTES.md](docs/design/UI-NOTES.md)); no pilot has run
-([docs/OPERATIONS.md](docs/OPERATIONS.md)).
+**Status: pre-release, no published version yet.** The engine, Group Policy templates,
+scheduler, tray app and Chocolatey package are built and tested (Pester on Windows PowerShell 5.1
+and PowerShell 7; install, upgrade and uninstall in Windows Sandbox); defaults come from
+measurements on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). The first
+release, **0.2.0**, is for administrators (signed Chocolatey package, settings by command); the
+first build for people installing on their own PC is **0.3.0** (signed installer, settings in the
+window). Plan and progress: [ROADMAP.md](ROADMAP.md).
 
 ## Features
 
@@ -89,8 +86,9 @@ Civil 3D is not supported yet: it was not measured. If you use Civil 3D or AutoC
 
 ## Install
 
-**No public release yet.** DeadLoad is pre-release: build the Chocolatey package from source and
-install it from your own feed or folder. Try it on a test machine first.
+**No published release yet** ([ROADMAP.md](ROADMAP.md)). Until 0.2.0 is on
+[GitHub Releases](https://github.com/DailenG/DeadLoad/releases), build the Chocolatey package from
+source and install it from your own feed or folder, on a test machine first:
 
 ```powershell
 git clone https://github.com/DailenG/DeadLoad.git
@@ -99,10 +97,11 @@ pwsh -NoProfile -File build\Build.ps1
 choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
 ```
 
-The build needs PowerShell 7, the .NET 8 SDK (for the tray) and Chocolatey (to pack); without
-signing configured it is an unsigned development build and says so. DeadLoad runs on Windows 10
-21H2 or later and Windows 11, with Windows PowerShell 5.1 and .NET Framework 4.8. Package
-parameters, upgrade, uninstall and monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md).
+The build needs PowerShell 7, the .NET SDK pinned in `global.json` (for the tray) and Chocolatey
+(to pack); without signing configured it is an unsigned development build and says so. DeadLoad
+runs on Windows 10 21H2 or later and Windows 11, with Windows PowerShell 5.1 and .NET Framework
+4.8. Package parameters, upgrade, uninstall and monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md).
+Releases and versioning: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## See what it would do
 
@@ -160,9 +159,10 @@ Read in this order:
 3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): decisions, contracts, retention model, safety.
 4. [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md): which Autodesk paths are measured, documented,
    or still candidates.
-4. [docs/PLAN.md](docs/PLAN.md): phases and acceptance tests.
-5. [docs/OPERATIONS.md](docs/OPERATIONS.md): install, upgrade, uninstall, monitoring.
-6. [docs/RECOMMENDED-POLICY.md](docs/RECOMMENDED-POLICY.md): the recommended configuration.
+5. [docs/PLAN.md](docs/PLAN.md): the build phases and their acceptance tests.
+6. [docs/OPERATIONS.md](docs/OPERATIONS.md): install, upgrade, uninstall, monitoring.
+7. [docs/RECOMMENDED-POLICY.md](docs/RECOMMENDED-POLICY.md): the recommended configuration.
+8. [docs/RELEASING.md](docs/RELEASING.md): versioning and the release checklist.
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
 

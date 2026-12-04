@@ -89,6 +89,25 @@ Policy values in code, docs, tests, fixtures or commit messages. Everything is n
 - No co-author lines.
 - Fill in the pull request checklist.
 
+### Definition of done
+
+1. Pester green on Windows PowerShell 5.1 and PowerShell 7 in CI; the tray builds; safety tests
+   untouched or strengthened, never weakened.
+2. ASCII only, vendor-neutral, one concern per commit with its own docs.
+3. A new or changed setting: settings catalog, policy templates and site catalog regenerated; the
+   version-bump class noted (docs/RELEASING.md).
+4. A behavior or default change: a decision row added or superseded in ARCHITECTURE section 2.
+5. New Autodesk paths graded in docs/MEASUREMENTS.md.
+6. A CHANGELOG line under `## [Unreleased]` in user terms; user or admin docs updated.
+7. The issue linked and closed.
+
+## Issues, milestones and triage
+
+Work is tracked as issues in release milestones ([ROADMAP.md](ROADMAP.md)). Every new issue gets
+`needs-triage`. Weekly triage sets type, `area:*`, priority (`P0`, `P1`, `P2`) and a milestone or
+Later; `needs-info` with no reply in 14 days is closed; a diagnostic gets `needs-measurement` and
+closes with the MEASUREMENTS.md commit that grades it.
+
 ## Feedback and diagnostics
 
 AutoCAD, Civil 3D and other product data help decide what DeadLoad can clean. Use the

@@ -1,9 +1,10 @@
 # DeadLoad: Contributor and Agent Notes
 
-Read [PRD.md](PRD.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) and [docs/PLAN.md](docs/PLAN.md) before changing
-anything. ARCHITECTURE section 2 is the decision record; change a decision there, with its
-rationale, before changing code that depends on it.
+Read [ROADMAP.md](ROADMAP.md), [PRD.md](PRD.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/MEASUREMENTS.md](docs/MEASUREMENTS.md), [docs/PLAN.md](docs/PLAN.md) and
+[docs/RELEASING.md](docs/RELEASING.md) before changing anything. ARCHITECTURE section 2 is the
+decision record; add or supersede a decision there, with its rationale and date, before changing
+code that depends on it (never rewrite a past decision's substance).
 
 ## Hard rules
 
@@ -49,3 +50,15 @@ American English spelling in code, docs and UI text.
 - Atomic, one concern per commit.
 - Imperative subject; the body explains why.
 - No co-author lines.
+- A change users or administrators can notice adds a line under `## [Unreleased]` in
+  CHANGELOG.md (Keep a Changelog sections, user terms) and updates the user or admin docs in the
+  same commit.
+
+## Versioning and releases
+
+- `ModuleVersion` in `src/engine/DeadLoad/DeadLoad.psd1` is the only hand-edited version; never
+  type a version anywhere else. Bump it only in a release commit (docs/RELEASING.md).
+- A new setting, policy, category, cmdlet or report field is a minor change: regenerate the policy
+  templates and the site catalog in the same commit.
+- Never tag or publish: the maintainer tags `vX.Y.Z` and approves the signed release.
+- Work is tracked as GitHub issues in release milestones; reference the issue in the commit body.
