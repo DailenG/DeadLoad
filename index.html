@@ -62,7 +62,7 @@
             <a class="btn btn-primary" href="#install">Get DeadLoad</a>
             <a class="btn btn-secondary" href="https://github.com/DailenG/DeadLoad">View on GitHub</a>
           </div>
-          <p class="note">Pre-release. No public release yet: build it from source and install it from your own Chocolatey feed. Downloads appear on the Releases page from 0.2.0 on.</p>
+          <p class="note">Version 0.2.0, a preview for administrators: the signed Chocolatey package is on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>. An installer for single PCs comes in 0.3.0.</p>
         </div>
 
         <div class="hero-visual">
@@ -136,7 +136,7 @@
           <li class="card">
             <h3>Review</h3>
             <p>Read the plan before anything is removed. Administrators read the run log, which names the rule behind each decision, and keep report-only on for a pilot week. In the DeadLoad window users see every path, size and reason before they confirm; Routine categories start selected, Review categories do not, and Restricted categories are never cleaned from there.</p>
-            <p class="note">The DeadLoad window is part of the pre-release tray app.</p>
+            <p class="note">The DeadLoad window is part of the tray app.</p>
           </li>
           <li class="card">
             <h3>Clean</h3>
@@ -311,15 +311,16 @@
         <div class="section-intro">
           <span class="eyebrow">Install</span>
           <h2 id="install-title">Get DeadLoad</h2>
-          <p><strong>No public release yet.</strong> DeadLoad is pre-release. Build the Chocolatey package from source and install it from your own feed or folder. Try it on a test machine first. From 0.2.0 on, the signed package, the diagnostic and the Group Policy templates (<code>DeadLoad-PolicyTemplates-&lt;version&gt;.zip</code>) are on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>.</p>
+          <p><strong>DeadLoad 0.2.0 is a preview for administrators.</strong> Download the signed Chocolatey package (<code>deadload.&lt;version&gt;.nupkg</code>) from the latest release on the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a>, with the diagnostic and the Group Policy templates (<code>DeadLoad-PolicyTemplates-&lt;version&gt;.zip</code>), and install it on a test machine first. Or build the package from source.</p>
         </div>
         <div class="grid grid-2">
           <div>
-            <h3>1. Build</h3>
+            <h3>1. Download or build</h3>
+            <p>Put <code>deadload.&lt;version&gt;.nupkg</code> from the <a href="https://github.com/DailenG/DeadLoad/releases">Releases page</a> in a folder, or build it:</p>
 <pre class="wrap"><code>git clone https://github.com/DailenG/DeadLoad.git
 cd DeadLoad
 pwsh -NoProfile -File build\Build.ps1</code></pre>
-            <p class="note">Needs PowerShell 7, the .NET SDK pinned in <code>global.json</code> (for the tray) and Chocolatey (to pack). Without signing configured the build is an unsigned development build and says so.</p>
+            <p class="note">Building needs PowerShell 7, the .NET SDK pinned in <code>global.json</code> (for the tray) and Chocolatey (to pack). Without signing configured the build is an unsigned development build and says so.</p>
           </div>
           <div>
             <h3>2. Install</h3>
