@@ -2,15 +2,15 @@
 # GitHub Pages serves (Settings > Pages: Deploy from a branch, gh-pages, / root). The Actions
 # artifact deployment was tried first and never received a status from Pages on this repository,
 # so the site is published as a branch: site/ becomes the branch root through git subtree split.
+#
+# Owner decision 6: the site follows releases, so it publishes when a GitHub Release is published
+# (from that release's tag) or by manual dispatch (from the chosen ref), never on a push to main.
+# A push to main would otherwise document settings no released package has.
 name: Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'site/**'
-      - 'tests/site/**'
-      - '.github/workflows/pages.yml'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -22,15 +22,15 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 

@@ -1,7 +1,9 @@
 # Runs the Pester suite on Windows PowerShell 5.1 and PowerShell 7 (tests\Invoke-Tests.ps1 starts
-# both hosts) and the site tests. Each host has its own module path, so Pester is installed once
-# per host. The packaging tests need neither Chocolatey nor the .NET SDK: they stub choco and
-# build with -SkipTray -StageOnly.
+# both hosts), the site tests, and builds the tray with the .NET SDK pinned by global.json and runs
+# its self-test. Each host has its own module path, so Pester is installed once per host. The
+# Pester packaging tests need neither Chocolatey nor the .NET SDK: they stub choco and build with
+# -SkipTray -StageOnly. Actions are pinned to full commit SHAs (version in the comment) and the
+# runner image is pinned; Dependabot or a maintainer moves them deliberately.
 name: CI
 
 on:
@@ -20,10 +22,10 @@ concurrency:
 
 jobs:
   test:
-    runs-on: windows-latest
+    runs-on: windows-2025
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Pester 5.7.1 (Windows PowerShell 5.1)
         shell: powershell
@@ -36,15 +38,27 @@ jobs:
         shell: pwsh
         run: Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck
 
+      # Invoke-PesterHost.ps1 loads exactly Pester 5.7.1 and writes NUnit XML per host to
+      # DEADLOAD_TEST_RESULTS.
       - name: Pester on 5.1 and 7
         shell: pwsh
+        env:
+          DEADLOAD_TEST_RESULTS: ${{ github.workspace }}\TestResults
         run: |
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-Tests.ps1
           exit $LASTEXITCODE
 
+      - name: Upload Pester results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pester-results
+          path: TestResults/
+          if-no-files-found: warn
+
       - name: Set up Node.js
         if: ${{ !cancelled() }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -52,3 +66,43 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: node --test "tests/site/*.test.mjs"
+
+  tray:
+    runs-on: windows-2025
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up the .NET SDK from global.json
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Build.ps1 stamps the tray with ModuleVersion and refuses a tray that reports another
+      # version; -StageOnly stops before signing and packing.
+      - name: Build the tray and stage
+        shell: pwsh
+        run: |
+          & ./build/Build.ps1 -NoSign -StageOnly | Format-List
+          if (-not $?) { exit 1 }
+
+      - name: Tray self-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Import-PowerShellDataFile -Path src/engine/DeadLoad/DeadLoad.psd1
+          $output = @(& out/stage/tray/DeadLoadTray.exe --self-test | Out-String -Stream)
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "DeadLoadTray --self-test exited with $code" }
+          if ($output -notcontains 'SelfTest=OK') { throw 'DeadLoadTray --self-test did not report SelfTest=OK' }
+          $expected = 'Version={0}.0' -f $manifest.ModuleVersion
+          if ($output -notcontains $expected) { throw "DeadLoadTray --self-test did not report $expected" }
+
+      - name: Upload the tray build
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray
+          path: out/stage/tray/
+          if-no-files-found: error

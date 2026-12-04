@@ -4,7 +4,11 @@
         verify, pack (ARCHITECTURE section 13, PRD FR-21 and FR-22).
 
     .DESCRIPTION
-        1. Builds src\tray\DeadLoadTray.csproj with dotnet (skipped with -SkipTray).
+        0. Reads the version: ModuleVersion in src\engine\DeadLoad\DeadLoad.psd1 is the only
+           hand-edited version (D31). The nuspec must already equal it; the tray is stamped
+           with it (-p:Version) and the policy templates derive their revision from it.
+        1. Builds src\tray\DeadLoadTray.csproj with dotnet and the SDK pinned by global.json
+           (skipped with -SkipTray).
         2. Generates the policy templates with build\New-DeadLoadAdmx.ps1 straight into the
            stage, so the package always matches the settings catalog and the repository's
            policy\ folder is never rewritten by a build (the committed copy is the fallback
@@ -16,15 +20,26 @@
         4. Assembles <OutputPath>\pack (a working copy of packaging\chocolatey with the stage
            as tools\payload) so the repository is never dirtied.
         5. Signs every .ps1, .psm1, .psd1, .exe and .dll in the package (payload AND the
-           Chocolatey scripts, FR-22) with the TrustedSigning module when it is installed and
+           Chocolatey scripts, FR-22) once, with the owner's code-signing-kit module
+           (DailenG/code-signing-kit, module\TrustedSigning) when it is available and
            configured, then verifies each one twice (Test-TrustedSigningSignature and
-           Get-AuthenticodeSignature Status Valid, one signer subject for all); any mismatch
-           fails the build. Otherwise, or with -NoSign, it says UNSIGNED development build.
-           Signing credentials are read by the module from the environment only; this script
-           never reads, prints or passes one.
+           Get-AuthenticodeSignature Status Valid with a timestamp, one signer subject for
+           all); any mismatch fails the build. The kit is taken from DEADLOAD_SIGN_KIT (a kit
+           checkout, as in the release workflow) or, on the owner's workstation, from an
+           already imported or installed module named TrustedSigning that exports the kit's
+           commands; Microsoft's unrelated public module of that name is not used. The
+           signing target comes from DEADLOAD_SIGN_ACCOUNT, DEADLOAD_SIGN_ENDPOINT and
+           DEADLOAD_SIGN_PROFILE when set, else from the kit's own AZURE_TRUSTED_SIGNING_*
+           settings. Otherwise, or with -NoSign, it says UNSIGNED development build. This
+           script never reads, prints or passes a credential.
         6. Runs choco pack into <OutputPath> when choco is on PATH.
+        7. With -Release only: copies the release assets into <OutputPath>\release
+           (deadload.<v>.nupkg, DeadLoad-PolicyTemplates-<v>.zip, the signed
+           Measure-AutodeskFootprint.ps1, an UNSIGNED.txt marker when not signed) and writes
+           SHA256SUMS.txt.
 
-        Returns one summary object: Version, Signed, FileCount, StagePath, Package, Missing.
+        Returns one summary object: Version, Signed, FileCount, StagePath, Package, Missing,
+        Commit (-Release only) and ReleasePath (-Release only).
         Runs under PowerShell 7; also under Windows PowerShell 5.1 where the tools allow.
 
     .PARAMETER Configuration
@@ -43,6 +58,12 @@
     .PARAMETER StageOnly
         Stop after staging: no signing, no package.
 
+    .PARAMETER Release
+        Release build (used by .github/workflows/release.yml): refuses a dirty working tree
+        and a HEAD that is not tagged v<ModuleVersion>, needs the tray and choco, stamps the
+        commit into the tray (InformationalVersion <v>+<commit>) and into build.json at the
+        payload root, and writes the release assets with SHA256SUMS.txt.
+
     .EXAMPLE
         pwsh -NoProfile -File build\Build.ps1 -NoSign -SkipTray -StageOnly
 #>
@@ -53,7 +74,8 @@ param
     [string]$OutputPath,
     [switch]$NoSign,
     [switch]$SkipTray,
-    [switch]$StageOnly
+    [switch]$StageOnly,
+    [switch]$Release
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,6 +127,30 @@ if ($nuspecVersion -ne $version)
 }
 Write-Host ('DeadLoad {0}' -f $version)
 
+function Invoke-DLGit
+{
+    # One git command in the repository; output lines, or a terminating error naming the command.
+    param ([Parameter(Mandatory)] [string[]]$Argument)
+
+    $output = @(& git -C $repoRoot @Argument 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw ('git {0} failed with exit code {1}.' -f ($Argument -join ' '), $LASTEXITCODE) }
+    return $output
+}
+
+$commit = $null
+if ($Release)
+{
+    if ($StageOnly -or $SkipTray) { throw '-Release builds the full package: it cannot be combined with -StageOnly or -SkipTray.' }
+    if (-not (Get-Command -Name git -CommandType Application -ErrorAction SilentlyContinue)) { throw '-Release needs git on PATH.' }
+    $dirty = @(Invoke-DLGit -Argument @('status', '--porcelain', '--untracked-files=normal'))
+    if ($dirty.Count -gt 0) { throw ("-Release refuses a dirty working tree:`n  " + ($dirty -join "`n  ")) }
+    $tag = 'v' + $version
+    $tagged = @(Invoke-DLGit -Argument @('tag', '--points-at', 'HEAD'))
+    if ($tagged -notcontains $tag) { throw ('-Release needs HEAD tagged {0} (ModuleVersion); HEAD has: {1}.' -f $tag, $(if ($tagged.Count -gt 0) { $tagged -join ', ' } else { 'no tag' })) }
+    $commit = [string]@(Invoke-DLGit -Argument @('rev-parse', 'HEAD'))[0]
+    Write-Host ('Release build of {0} at {1}.' -f $tag, $commit)
+}
+
 $missing = New-Object 'System.Collections.Generic.List[string]'
 
 # 1. Tray.
@@ -119,10 +165,16 @@ else
     $dotnet = Get-Command -Name dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $dotnet) { throw 'dotnet is not on PATH. Install the .NET SDK or use -SkipTray.' }
     Reset-DLBuildFolder -Path $trayBuild
-    & $dotnet.Source build $trayProject -c $Configuration -o $trayBuild --nologo
+    # The version comes from the engine manifest so the tray's About page and file version can
+    # never drift from it; the csproj carries only a 0.0.0 development default.
+    $dotnetArguments = @('build', $trayProject, '-c', $Configuration, '-o', $trayBuild, '--nologo', ('-p:Version={0}' -f $version))
+    if ($commit) { $dotnetArguments += @(('-p:SourceRevisionId={0}' -f $commit), '-p:ContinuousIntegrationBuild=true') }
+    & $dotnet.Source @dotnetArguments
     if ($LASTEXITCODE -ne 0) { throw ('dotnet build failed with exit code {0}.' -f $LASTEXITCODE) }
     $trayExe = Join-Path $trayBuild 'DeadLoadTray.exe'
     if (-not (Test-Path -LiteralPath $trayExe)) { throw ('dotnet build produced no {0}.' -f $trayExe) }
+    $trayVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($trayExe).ProductVersion
+    if ($trayVersion -notlike ($version + '*')) { throw ('The tray says version {0}, not {1}.' -f $trayVersion, $version) }
     # The exe, its .config and any dependency; never pdb or xml documentation.
     $trayFiles = @((New-Object System.IO.DirectoryInfo $trayBuild).GetFiles() | Where-Object { $_.Name -like '*.exe' -or $_.Name -like '*.exe.config' -or $_.Name -like '*.dll' })
 }
@@ -180,6 +232,13 @@ else
     $missing.Add('policy\DeadLoad.admx')
 }
 
+if ($commit)
+{
+    # Provenance: which commit this payload was built from (REL-12). Plain JSON, not signed.
+    $buildInfo = '{{"product":"DeadLoad","version":"{0}","commit":"{1}","tag":"v{0}"}}' -f $version, $commit
+    [System.IO.File]::WriteAllText((Join-Path $stage 'build.json'), ($buildInfo + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+}
+
 $stagedFiles = @(Get-DLBuildFiles -Path $stage)
 Write-Host ('Staged {0} files in {1}:' -f $stagedFiles.Count, $stage)
 foreach ($file in $stagedFiles) { Write-Host ('  {0}' -f $file.Substring($stage.Length + 1)) }
@@ -187,7 +246,7 @@ foreach ($file in $stagedFiles) { Write-Host ('  {0}' -f $file.Substring($stage.
 if ($StageOnly)
 {
     Write-Host 'Stopped after staging (-StageOnly): not signed, not packed.'
-    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Missing = @($missing) }
+    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Missing = @($missing); Commit = $commit; ReleasePath = $null }
 }
 
 # 4. Package working copy: the nuspec, the Chocolatey scripts and the stage as tools\payload.
@@ -213,11 +272,43 @@ if ($NoSign)
 }
 else
 {
+    # The kit's commands, by name; the public Gallery module called TrustedSigning exports
+    # only Invoke-TrustedSigning with other parameters, so it never qualifies.
+    $kitCommands = @('Test-TrustedSigningConfiguration', 'Invoke-TrustedSigning', 'Test-TrustedSigningSignature')
     $signingModule = $null
-    try { $signingModule = Import-Module -Name TrustedSigning -PassThru -ErrorAction Stop }
-    catch { Write-Host ('Signing: the TrustedSigning module is not available ({0}).' -f $_.Exception.Message) }
+    try
+    {
+        if ($env:DEADLOAD_SIGN_KIT)
+        {
+            $kitManifest = Join-Path $env:DEADLOAD_SIGN_KIT 'module\TrustedSigning\TrustedSigning.psd1'
+            if (-not (Test-Path -LiteralPath $kitManifest)) { throw ('DEADLOAD_SIGN_KIT holds no module\TrustedSigning: {0}' -f $env:DEADLOAD_SIGN_KIT) }
+            $signingModule = Import-Module -Name $kitManifest -MinimumVersion 1.1.0 -Force -PassThru -ErrorAction Stop
+        }
+        else
+        {
+            $signingModule = Get-Module -Name TrustedSigning | Select-Object -First 1
+            if (-not $signingModule) { $signingModule = Import-Module -Name TrustedSigning -PassThru -ErrorAction Stop }
+        }
+        $absent = @($kitCommands | Where-Object { -not $signingModule.ExportedCommands.ContainsKey($_) })
+        if ($absent.Count -gt 0)
+        {
+            Write-Host ('Signing: module {0} {1} is not the code-signing kit (no {2}).' -f $signingModule.Name, $signingModule.Version, ($absent -join ', '))
+            $signingModule = $null
+        }
+    }
+    catch
+    {
+        Write-Host ('Signing: the code-signing kit is not available ({0}).' -f $_.Exception.Message)
+        $signingModule = $null
+    }
     if ($signingModule)
     {
+        # Release workflow names map onto the kit's; an unset name leaves the kit's own setting.
+        foreach ($pair in @(@('DEADLOAD_SIGN_ACCOUNT', 'AZURE_TRUSTED_SIGNING_ACCOUNT'), @('DEADLOAD_SIGN_ENDPOINT', 'AZURE_TRUSTED_SIGNING_ENDPOINT'), @('DEADLOAD_SIGN_PROFILE', 'AZURE_TRUSTED_SIGNING_PROFILE')))
+        {
+            $value = [Environment]::GetEnvironmentVariable($pair[0], 'Process')
+            if ($value) { [Environment]::SetEnvironmentVariable($pair[1], $value, 'Process') }
+        }
         # Returns the NAMES of missing environment variables, never a value, as ONE array
         # (return , $missing): enumerating it first makes an empty array count as zero.
         $notConfigured = @(Test-TrustedSigningConfiguration | ForEach-Object { $_ } | Where-Object { $_ })
@@ -239,6 +330,9 @@ if ($signingReady)
         catch { $failures.Add(('{0}: {1}' -f $file, $_.Exception.Message)); continue }
         $signature = Get-AuthenticodeSignature -FilePath $file
         if ($signature.Status -ne 'Valid') { $failures.Add(('{0}: Get-AuthenticodeSignature {1}' -f $file, $signature.Status)) }
+        # Artifact Signing leaf certificates last about three days; without a countersignature
+        # every signature stops validating after that (REL-06).
+        elseif (-not $signature.TimeStamperCertificate) { $failures.Add(('{0}: no timestamp' -f $file)) }
         else { [void]$subjects.Add([string]$signature.SignerCertificate.Subject) }
     }
     if ($subjects.Count -gt 1) { $failures.Add(('More than one signer subject: {0}' -f (@($subjects) -join ' | '))) }
@@ -266,8 +360,37 @@ else
     Write-Warning ('choco is not on PATH; the package folder is ready at {0} but no .nupkg was made.' -f $pack)
 }
 
+# 7. Release assets and checksums.
+$releaseFolder = $null
+if ($Release)
+{
+    if (-not $packageFile) { throw '-Release needs choco on PATH to produce the .nupkg.' }
+    $releaseFolder = Join-Path $OutputPath 'release'
+    Reset-DLBuildFolder -Path $releaseFolder
+    [System.IO.File]::Copy($packageFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($packageFile))), $true)
+    # The probe as signed in the package, so the release asset and the installed copy match.
+    $signedProbe = Join-Path $payload 'tools\Measure-AutodeskFootprint.ps1'
+    if (-not (Test-Path -LiteralPath $signedProbe)) { throw 'The package carries no tools\Measure-AutodeskFootprint.ps1.' }
+    [System.IO.File]::Copy($signedProbe, (Join-Path $releaseFolder 'Measure-AutodeskFootprint.ps1'), $true)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $policyZip = Join-Path $releaseFolder ('DeadLoad-PolicyTemplates-{0}.zip' -f $version)
+    [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $payload 'policy'), $policyZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    if (-not $signed)
+    {
+        [System.IO.File]::WriteAllText((Join-Path $releaseFolder 'UNSIGNED.txt'), ('UNSIGNED build of DeadLoad {0} ({1}): signing was not configured. Not for deployment.' -f $version, $commit) + "`r`n")
+    }
+    $sums = foreach ($asset in @(Get-DLBuildFiles -Path $releaseFolder))
+    {
+        # sha256sum format: lowercase hash, two spaces, file name.
+        '{0}  {1}' -f (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant(), [System.IO.Path]::GetFileName($asset)
+    }
+    [System.IO.File]::WriteAllText((Join-Path $releaseFolder 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
+    Write-Host ('Release assets in {0}:' -f $releaseFolder)
+    foreach ($line in $sums) { Write-Host ('  {0}' -f $line) }
+}
+
 $packFiles = @(Get-DLBuildFiles -Path $pack)
 Write-Host ('Summary: version {0}; signed {1}; {2} files; package {3}' -f $version, $(if ($signed) { 'yes' } else { 'no' }), $packFiles.Count, $(if ($packageFile) { $packageFile } else { '(none)' }))
 if ($missing.Count -gt 0) { Write-Host ('Missing from this build: {0}' -f ($missing -join ', ')) }
 
-[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Missing = @($missing) }
+[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Missing = @($missing); Commit = $commit; ReleasePath = $releaseFolder }

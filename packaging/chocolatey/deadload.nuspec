@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The version must equal ModuleVersion in src/engine/DeadLoad/DeadLoad.psd1; build/Build.ps1
-     and tests/Packaging.Tests.ps1 both refuse a mismatch. -->
+<!-- The version must equal ModuleVersion in src/engine/DeadLoad/DeadLoad.psd1 (the only
+     hand-edited version); build/Build.ps1 and tests/Version.Tests.ps1 both refuse a mismatch. -->
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>deadload</id>
@@ -8,8 +8,13 @@
     <title>DeadLoad</title>
     <authors>Dailen Gunter</authors>
     <owners>Dailen Gunter</owners>
-    <licenseUrl>https://www.gnu.org/licenses/gpl-3.0.html</licenseUrl>
+    <licenseUrl>https://github.com/DailenG/DeadLoad/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectUrl>https://github.com/DailenG/DeadLoad</projectUrl>
+    <projectSourceUrl>https://github.com/DailenG/DeadLoad</projectSourceUrl>
+    <docsUrl>https://github.com/DailenG/DeadLoad#readme</docsUrl>
+    <bugTrackerUrl>https://github.com/DailenG/DeadLoad/issues</bugTrackerUrl>
+    <releaseNotes>https://github.com/DailenG/DeadLoad/releases</releaseNotes>
     <tags>deadload autodesk revit autocad disk-space cleanup retention admin</tags>
     <summary>Disk space management for Autodesk Revit and AutoCAD workstations.</summary>
     <description>DeadLoad manages the disk space Autodesk Revit and AutoCAD leave on Windows workstations: journals, worker logs, crash dumps, web, graphics and accelerator caches, autosave and temp leftovers, installer extracts and crash reports. It runs unattended as SYSTEM from its own scheduled tasks, applies log-management style retention with a free-space floor and target, treats Revit journals as records, is configured by Group Policy (ADMX included) and gives each user a tray app for self-service.

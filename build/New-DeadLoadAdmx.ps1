@@ -13,6 +13,13 @@
         one subcategory per built-in category id. A CustomTargets list policy writes
         Software\Policies\DeadLoad\CustomTargets.
 
+        Versioning (D31): the template revision and minRequiredRevision are Major.Minor of
+        ModuleVersion in src\engine\DeadLoad\DeadLoad.psd1, the only hand-edited version. Every
+        policy has a supportedOn reference naming the DeadLoad Major.Minor that first reads it:
+        an entry's optional Since key in Settings.psd1 (or a category definition's Since in
+        Defaults.psd1, whichever is later), else the baseline 0.1. A Since newer than the
+        module version stops the generator.
+
         Output is UTF-8 without a byte order mark, CRLF, 7-bit ASCII and in catalog order, so
         re-running the script produces byte-identical files.
 
@@ -40,7 +47,8 @@ $dataRoot = Join-Path $repoRoot 'src\engine\DeadLoad\Data'
 
 $policyRoot = 'Software\Policies\DeadLoad'
 $localRoot = 'HKLM\Software\DeadLoad'
-$supportedOn = 'deadload:SUPPORTED_WIN10'
+# Policies that predate per-version supportedOn: everything the 0.1 catalog carried.
+$baselineSince = '0.1'
 $newLine = "`r`n"
 
 function Import-DLAdmxDataFile
@@ -72,6 +80,28 @@ function ConvertTo-DLAdmxToken
 }
 
 $catalog = Import-DLAdmxDataFile -Path (Join-Path $dataRoot 'Settings.psd1')
+$moduleVersion = [version][string](Import-DLAdmxDataFile -Path (Join-Path (Split-Path -Path $dataRoot -Parent) 'DeadLoad.psd1')).ModuleVersion
+$revision = '{0}.{1}' -f $moduleVersion.Major, $moduleVersion.Minor
+# Since value (Major.Minor) -> definition name, filled as policies are generated, emitted sorted.
+$supportedVersions = @{}
+
+function Get-DLSupportedOn
+{
+    # The supportedOn reference for a policy first read by DeadLoad <Since> (the latest given).
+    param ([string[]]$Since)
+
+    $latest = [version]$baselineSince
+    foreach ($value in $Since)
+    {
+        if (-not $value) { continue }
+        if ($value -notmatch '^\d+\.\d+$') { throw ('Since {0} is not Major.Minor.' -f $value) }
+        if ([version]$value -gt $latest) { $latest = [version]$value }
+    }
+    if ($latest -gt [version]$revision) { throw ('Since {0} is newer than ModuleVersion {1}.' -f $latest, $moduleVersion) }
+    $name = 'SUPPORTED_DEADLOAD_{0}_{1}' -f $latest.Major, $latest.Minor
+    $supportedVersions[$latest] = $name
+    return ('deadload:' + $name)
+}
 $defaults = Import-DLAdmxDataFile -Path (Join-Path $dataRoot 'Defaults.psd1')
 
 # Ordered so the files come out in catalog order on every run and host.
@@ -146,7 +176,8 @@ function Add-DLSettingPolicy
         [string]$SubKey,
         [string]$Parent,
         [object]$Default,
-        [string]$Context
+        [string]$Context,
+        [string[]]$Since
     )
 
     if ($policyNames.ContainsKey($PolicyName)) { throw ('Policy name {0} is generated twice.' -f $PolicyName) }
@@ -203,7 +234,7 @@ function Add-DLSettingPolicy
 
     $policyLines.Add(('    <policy {0}>' -f $attributes))
     $policyLines.Add(('      <parentCategory ref="{0}" />' -f $Parent))
-    $policyLines.Add(('      <supportedOn ref="{0}" />' -f $supportedOn))
+    $policyLines.Add(('      <supportedOn ref="{0}" />' -f (Get-DLSupportedOn -Since $Since)))
 
     $label = ConvertTo-DLXmlText -Text $Entry.Display
     switch ($Entry.Type)
@@ -273,7 +304,6 @@ function Add-DLSettingPolicy
 }
 
 # Categories: DeadLoad > one per catalog section > (Categories) one per built-in category id.
-Add-DLString -Id 'SUPPORTED_WIN10' -Text 'At least Windows 10'
 Add-DLCategory -Name 'DeadLoad' -Display 'DeadLoad'
 $sectionCategory = @{}
 foreach ($section in $catalog.Sections)
@@ -296,7 +326,7 @@ foreach ($section in $catalog.Sections) { $sections[$section.Name] = $section }
 foreach ($entry in @($catalog.Settings | Where-Object { $_.Section -ne 'Category' }))
 {
     $section = $sections[$entry.Section]
-    Add-DLSettingPolicy -Entry $entry -PolicyName ('{0}_{1}' -f $entry.Section, $entry.Name) -Display $entry.Display -SubKey $section.SubKey -Parent $sectionCategory[$entry.Section] -Default $defaults[$entry.Section][$entry.Name]
+    Add-DLSettingPolicy -Entry $entry -PolicyName ('{0}_{1}' -f $entry.Section, $entry.Name) -Display $entry.Display -SubKey $section.SubKey -Parent $sectionCategory[$entry.Section] -Default $defaults[$entry.Section][$entry.Name] -Since @($entry['Since'])
 }
 
 $categoryEntries = @($catalog.Settings | Where-Object { $_.Section -eq 'Category' })
@@ -315,7 +345,7 @@ foreach ($definition in $defaults.Categories)
         if ($entry.ContainsKey('Categories') -and @($entry.Categories) -notcontains $id) { continue }
         $default = $defaults.CategorySettingDefaults[$entry.Name]
         if ($definition.ContainsKey('Settings') -and $definition.Settings.ContainsKey($entry.Name)) { $default = $definition.Settings[$entry.Name] }
-        Add-DLSettingPolicy -Entry $entry -PolicyName ('Category_{0}_{1}' -f $token, $entry.Name) -Display ('{0}: {1}' -f $id, $entry.Display) -SubKey $subKey -Parent ('Cat_Category_' + $token) -Default $default -Context $context
+        Add-DLSettingPolicy -Entry $entry -PolicyName ('Category_{0}_{1}' -f $token, $entry.Name) -Display ('{0}: {1}' -f $id, $entry.Display) -SubKey $subKey -Parent ('Cat_Category_' + $token) -Default $default -Context $context -Since @($entry['Since'], $definition['Since'])
     }
 }
 
@@ -342,13 +372,21 @@ Add-DLString -Id 'CustomTargets_Help' -Text ($customHelp -join ($newLine + $newL
 Add-DLPresentation -Id 'CustomTargets' -Control @('<listBox refId="CustomTargetsList">Targets (value name = target name, value = definition)</listBox>')
 $policyLines.Add(('    <policy name="CustomTargets" class="Machine" displayName="$(string.CustomTargets)" explainText="$(string.CustomTargets_Help)" presentation="$(presentation.CustomTargets)" key="{0}">' -f (ConvertTo-DLXmlText -Text $customKey)))
 $policyLines.Add(('      <parentCategory ref="{0}" />' -f $sectionCategory['Category']))
-$policyLines.Add(('      <supportedOn ref="{0}" />' -f $supportedOn))
+$policyLines.Add(('      <supportedOn ref="{0}" />' -f (Get-DLSupportedOn -Since @())))
 $policyLines.Add('      <elements>')
 $policyLines.Add(('        <list id="CustomTargetsList" key="{0}" explicitValue="true" />' -f (ConvertTo-DLXmlText -Text $customKey)))
 $policyLines.Add('      </elements>')
 $policyLines.Add('    </policy>')
 
-$schema = 'xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"'
+$supportedLines = New-Object 'System.Collections.Generic.List[string]'
+foreach ($since in @($supportedVersions.Keys | Sort-Object))
+{
+    $name = $supportedVersions[$since]
+    Add-DLString -Id $name -Text ('DeadLoad {0}.{1} or later, on Windows 10 or later' -f $since.Major, $since.Minor)
+    $supportedLines.Add(('      <definition name="{0}" displayName="$(string.{0})" />' -f $name))
+}
+
+$schema = 'xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="{0}" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"' -f $revision
 
 $admx = New-Object 'System.Collections.Generic.List[string]'
 $admx.Add('<?xml version="1.0" encoding="utf-8"?>')
@@ -357,10 +395,10 @@ $admx.Add(('<policyDefinitions {0}>' -f $schema))
 $admx.Add('  <policyNamespaces>')
 $admx.Add('    <target prefix="deadload" namespace="DeadLoad.Policies" />')
 $admx.Add('  </policyNamespaces>')
-$admx.Add('  <resources minRequiredRevision="1.0" />')
+$admx.Add('  <resources minRequiredRevision="{0}" />' -f $revision)
 $admx.Add('  <supportedOn>')
 $admx.Add('    <definitions>')
-$admx.Add('      <definition name="SUPPORTED_WIN10" displayName="$(string.SUPPORTED_WIN10)" />')
+$admx.AddRange($supportedLines)
 $admx.Add('    </definitions>')
 $admx.Add('  </supportedOn>')
 $admx.Add('  <categories>')

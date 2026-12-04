@@ -155,9 +155,10 @@ its zip. Bugs and ideas: [open an issue](https://github.com/DailenG/DeadLoad/iss
 
 Read in this order:
 
-1. [PRD.md](PRD.md): what and why.
-2. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): decisions, contracts, retention model, safety.
-3. [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md): which Autodesk paths are measured, documented,
+1. [ROADMAP.md](ROADMAP.md): who DeadLoad is for and what each release brings.
+2. [PRD.md](PRD.md): what and why.
+3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): decisions, contracts, retention model, safety.
+4. [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md): which Autodesk paths are measured, documented,
    or still candidates.
 4. [docs/PLAN.md](docs/PLAN.md): phases and acceptance tests.
 5. [docs/OPERATIONS.md](docs/OPERATIONS.md): install, upgrade, uninstall, monitoring.

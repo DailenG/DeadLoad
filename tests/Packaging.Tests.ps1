@@ -56,7 +56,13 @@ Describe 'Chocolatey nuspec' {
         $script:Metadata.id | Should -Be 'deadload'
         $script:Metadata.title | Should -Be 'DeadLoad'
         $script:Metadata.authors | Should -Be 'Dailen Gunter'
-        $script:Metadata.licenseUrl | Should -Be 'https://www.gnu.org/licenses/gpl-3.0.html'
+        # Chocolatey CLI refuses <license type="expression"> (CHCU0002), so MIT is a licenseUrl.
+        $script:Metadata.licenseUrl | Should -Be 'https://github.com/DailenG/DeadLoad/blob/main/LICENSE'
+        $script:Metadata.requireLicenseAcceptance | Should -Be 'false'
+        foreach ($name in 'projectUrl', 'projectSourceUrl', 'docsUrl', 'bugTrackerUrl', 'releaseNotes')
+        {
+            [string]$script:Metadata.$name | Should -Match '^https://github\.com/DailenG/DeadLoad(/|#|$)' -Because $name
+        }
         [string]$script:Metadata.description | Should -Not -BeNullOrEmpty
     }
 
@@ -582,5 +588,25 @@ Describe 'Build.ps1 -StageOnly' {
 
     It 'lists the staged files' {
         ($script:BuildOutput | Out-String) | Should -Match ([regex]::Escape('engine\DeadLoad\DeadLoad.psd1'))
+    }
+}
+
+Describe 'Build.ps1 -Release' {
+
+    It 'refuses to combine -Release with -StageOnly or -SkipTray before building anything' {
+        $sandbox = New-DLSandbox
+        try
+        {
+            $out = Join-Path $sandbox.Root 'out'
+            $hostExe = (Get-Process -Id $PID).Path
+            $build = Join-Path $script:RepoRoot 'build\Build.ps1'
+            # Windows PowerShell 5.1 turns redirected native stderr into a terminating error under Stop.
+            $ErrorActionPreference = 'Continue'
+            $output = & $hostExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $build -Release -SkipTray -StageOnly -NoSign -OutputPath $out 2>&1
+            $LASTEXITCODE | Should -Not -Be 0
+            (($output | Out-String) -replace '\s+', '') | Should -Match 'cannotbecombined'
+            [System.IO.Directory]::Exists((Join-Path $out 'stage')) | Should -BeFalse
+        }
+        finally { Remove-DLSandbox -Sandbox $sandbox }
     }
 }

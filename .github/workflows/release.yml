@@ -1,0 +1,181 @@
+# Release (decision 3, docs/RELEASING.md): on a version tag v<ModuleVersion>, re-runs the test gate,
+# builds the Chocolatey package with build\Build.ps1 -Release (clean tree, tag match, commit stamp,
+# signing through the owner's code-signing kit when configured, SHA256SUMS.txt) and creates a DRAFT
+# GitHub Release with the assets. The owner reviews and publishes the draft; publishing it also
+# republishes the website (pages.yml).
+#
+# Configuration lives on the `release` environment (Settings > Environments > release; limited to
+# v* tags, required reviewer: the owner), all optional: without it the build is UNSIGNED, says so
+# in the log and ships an UNSIGNED.txt marker. Nothing here prints a secret: no environment dumps,
+# and secrets reach only the build step.
+#
+#   Environment variables
+#     DEADLOAD_SIGN_ACCOUNT     Trusted Signing account name
+#     DEADLOAD_SIGN_ENDPOINT    e.g. https://eus.codesigning.azure.net
+#     DEADLOAD_SIGN_PROFILE     certificate profile name
+#   Environment secrets
+#     AZURE_TENANT_ID           Entra tenant of the signing service principal
+#     AZURE_CLIENT_ID           its application (client) id
+#     AZURE_CLIENT_SECRET       a client secret of that app registration
+#     CODE_SIGNING_KIT_SSH_KEY  private half of a read-only deploy key on DailenG/code-signing-kit
+#
+# Signing runs only when all six signing values are set (and the kit key is present).
+
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: windows-2025
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches ModuleVersion and the nuspec
+        id: check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          $module = [string](Import-PowerShellDataFile -Path src/engine/DeadLoad/DeadLoad.psd1).ModuleVersion
+          [xml]$nuspec = Get-Content -Raw -LiteralPath packaging/chocolatey/deadload.nuspec
+          $package = [string]$nuspec.package.metadata.version
+          if ($module -ne $tag -or $package -ne $tag) {
+            Write-Output "::error::tag $env:GITHUB_REF_NAME, but ModuleVersion is $module and the nuspec says $package"
+            exit 1
+          }
+          "version=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  test:
+    needs: version
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Pester 5.7.1 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+      - name: Install Pester 5.7.1 (PowerShell 7)
+        shell: pwsh
+        run: Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck
+      - name: Pester on 5.1 and 7
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-Tests.ps1
+          exit $LASTEXITCODE
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Site tests
+        shell: pwsh
+        run: node --test "tests/site/*.test.mjs"
+
+  build:
+    needs: [version, test]
+    runs-on: windows-2025
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # true or false only; no secret value enters this variable.
+      SIGNING: ${{ vars.DEADLOAD_SIGN_ACCOUNT != '' && vars.DEADLOAD_SIGN_ENDPOINT != '' && vars.DEADLOAD_SIGN_PROFILE != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.CODE_SIGNING_KIT_SSH_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build.ps1 -Release reads the tag on HEAD.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # Outside the workspace so Build.ps1 -Release sees a clean tree.
+      - name: Code-signing kit
+        if: env.SIGNING == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DailenG/code-signing-kit
+          ssh-key: ${{ secrets.CODE_SIGNING_KIT_SSH_KEY }}
+          path: .signing/code-signing-kit
+          persist-credentials: false
+      - name: Move the kit out of the workspace
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: |
+          Move-Item -LiteralPath .signing/code-signing-kit -Destination (Join-Path $env:RUNNER_TEMP 'code-signing-kit')
+          Remove-Item -LiteralPath .signing -Recurse -Force
+          Import-Module (Join-Path $env:RUNNER_TEMP 'code-signing-kit\module\TrustedSigning\TrustedSigning.psd1')
+          Install-TrustedSigningTool
+
+      # choco is preinstalled on the GitHub Windows images. The AZURE_* secrets reach only this
+      # step, and only when signing; the kit's Invoke-TrustedSigning reads them from the
+      # environment.
+      - name: Build.ps1 -Release
+        shell: pwsh
+        env:
+          DEADLOAD_SIGN_KIT: ${{ env.SIGNING == 'true' && format('{0}\code-signing-kit', runner.temp) || '' }}
+          DEADLOAD_SIGN_ACCOUNT: ${{ env.SIGNING == 'true' && vars.DEADLOAD_SIGN_ACCOUNT || '' }}
+          DEADLOAD_SIGN_ENDPOINT: ${{ env.SIGNING == 'true' && vars.DEADLOAD_SIGN_ENDPOINT || '' }}
+          DEADLOAD_SIGN_PROFILE: ${{ env.SIGNING == 'true' && vars.DEADLOAD_SIGN_PROFILE || '' }}
+          AZURE_TENANT_ID: ${{ env.SIGNING == 'true' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ env.SIGNING == 'true' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ env.SIGNING == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arguments = @{ Release = $true }
+          if ($env:SIGNING -ne 'true') { $arguments.NoSign = $true }
+          $result = & ./build/Build.ps1 @arguments
+          $result | Format-List
+          if ($env:SIGNING -eq 'true' -and -not $result.Signed) { throw 'Signing was configured but the build is not signed.' }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/release/
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      # A draft: the owner reviews and publishes it. The notes are this version's CHANGELOG.md
+      # section (Keep a Changelog), followed by the generated notes and compare link.
+      - name: Draft release
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          awk -v v="$VERSION" 'index($0, "## [" v "]") == 1 { f = 1; next } f && /^## / { exit } f' \
+            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::warning::CHANGELOG.md has no section for $VERSION; add the summary to the draft by hand"
+          fi
+          title="DeadLoad $VERSION"
+          if [ -f dist/UNSIGNED.txt ]; then
+            title="$title (UNSIGNED)"
+            echo "::warning::UNSIGNED release build: signing is not configured on the release environment"
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft --verify-tag --generate-notes --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "$title"
