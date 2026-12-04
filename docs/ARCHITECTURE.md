@@ -403,7 +403,7 @@ From the code review of Get-FreeSpace 2.0 (client fork at `1d39215`):
 | Last access inflated by scanners | Policy `UseLastAccess`; decision log names last access when it is the only reason |
 | No budgets, no re-check at delete time | Sections 6 and 8 |
 
-## 15. Reused from Get-FreeSpace 2.0 (credit: Dailen Gunter, GPL-3.0)
+## 15. Reused from Get-FreeSpace 2.0 (credit: Dailen Gunter)
 
 - The plan carries the exact items it measured (`Get-FSTargetPlan` -> `Remove-FSPlanItem`).
 - Freed bytes are measured from confirmed deletions, not estimated.

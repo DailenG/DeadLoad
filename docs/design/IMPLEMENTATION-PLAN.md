@@ -124,7 +124,7 @@ Still open (from `UI-NOTES.md` section 5 and its QA checklist):
 
 ## 7. Open items for the owner
 
-- Resolved: the repository is https://github.com/DailenG/DeadLoad and the license is GPL-3.0
+- Resolved: the repository is https://github.com/DailenG/DeadLoad and the license is MIT
   (D3); the site, the README and the About page link and state them.
 - Whether the policy generator should also emit a GPO backup that can be imported (more work,
   needs a GPMC machine to verify) or the PowerShell plus `.reg` outputs are enough.

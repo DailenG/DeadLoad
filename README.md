@@ -1,7 +1,7 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="site/assets/brand/deadload-mark-onDark.svg"><img src="site/assets/brand/deadload-mark.svg" alt="" width="64" height="64" align="absmiddle"></picture> DeadLoad
 
 [![CI](https://github.com/DailenG/DeadLoad/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DailenG/DeadLoad/actions/workflows/ci.yml)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/website-daileng.github.io%2FDeadLoad-informational)](https://daileng.github.io/DeadLoad/)
 
 **Remove the Digital Dead Load.** A transparent Windows cleanup utility that helps identify and
@@ -186,4 +186,4 @@ DeadLoad reuses design and code from [Get-FreeSpace](https://github.com/DailenG/
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

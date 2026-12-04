@@ -90,7 +90,7 @@ function Test-DLLastAccessTracking
     <#
         .SYNOPSIS
             Whether NTFS records last access (bit 0 of NtfsDisableLastAccessUpdate is 0).
-            From Get-FreeSpace 2.0 Test-FSLastAccessTracking (Dailen Gunter, GPL-3.0).
+            From Get-FreeSpace 2.0 Test-FSLastAccessTracking (Dailen Gunter).
     #>
     [OutputType([bool])]
     param ()

@@ -164,7 +164,7 @@ function Get-DLActivity
         .SYNOPSIS
             Activity time (UTC) of an item under an age basis. Accessed counts only when
             last access is usable; otherwise it falls back to Modified. Newest is the max of
-            the three (Get-FreeSpace 2.0 Get-FSActivityTime, Dailen Gunter, GPL-3.0).
+            the three (Get-FreeSpace 2.0 Get-FSActivityTime, Dailen Gunter).
     #>
     param
     (

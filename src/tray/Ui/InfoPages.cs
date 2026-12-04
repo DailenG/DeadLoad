@@ -408,7 +408,7 @@ namespace DeadLoad.Tray.Ui
             card.Controls.Add(Views.Body("A transparent Windows cleanup utility that helps identify and remove unnecessary files without putting engineering work at risk."));
             card.Controls.Add(new Divider());
             var facts = new FactList();
-            facts.Add("License", "GPL-3.0 (GNU General Public License, version 3)", false);
+            facts.Add("License", "MIT License", false);
             facts.Add("Privacy", "No telemetry is collected.", false);
             card.Controls.Add(facts);
             var link = new LinkLabel

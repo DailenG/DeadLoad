@@ -109,7 +109,7 @@ draws, the known limits and the QA checklist with its results.
     reads the newest 200 files of `%ProgramData%\DeadLoad\runs` and of `%LOCALAPPDATA%\DeadLoad\runs`
     plus `last-cleanup.json`, off the UI thread; unreadable files are counted and named as such.
 18. **About.** Icon, name, version (assembly, and the engine's `ModuleVersion` read from the
-    installed manifest), the design system's short description, GPL-3.0, the repository link
+    installed manifest), the design system's short description, the license (MIT), the repository link
     (opened in the browser only on click) and "No telemetry is collected." Verified: a search of
     `src/` for `http`, `WebClient`, `HttpClient`, `WebRequest`, `Invoke-WebRequest`,
     `Invoke-RestMethod`, `TcpClient`, `System.Net.` and `telemetry` finds only XML namespaces, the
