@@ -340,10 +340,29 @@ made up for that run and discarded. README.txt explains this to the user.
 ## 11. Change settings on one machine
 
 Without Group Policy (a standalone machine, Windows Home, a small office) or to tune one machine,
-an administrator changes any catalog setting with the engine's cmdlets (D28). They write the local
-layer `HKLM\SOFTWARE\DeadLoad` only, never `HKLM\SOFTWARE\Policies\DeadLoad`. Run them from an
-elevated PowerShell (Windows PowerShell 5.1 or PowerShell 7); without administrator rights they
-stop with an error and write nothing. `-WhatIf` previews a change without rights or writes.
+an administrator changes settings in the DeadLoad window or with the engine's cmdlets (D28). Both
+write the local layer `HKLM\SOFTWARE\DeadLoad` only, never `HKLM\SOFTWARE\Policies\DeadLoad`.
+
+### From the DeadLoad window
+
+Settings in the DeadLoad window changes the common settings without PowerShell: Mode (off, report
+only, clean up on schedule), the schedule (days, maintenance time, daily disk check time, time
+budget, idle and battery conditions), the disk pressure floor and target, which categories run
+(AutoCAD MOVEBAK with its folders included; `revit.collabcache` and `revit.oldversions` stay
+cmdlet or policy only) and the tray notifications. Save Changes asks for administrator approval
+once (the signed-in administrator, or another administrator's credentials) and runs
+`Invoke-DeadLoadUserAction.ps1 -Action ApplySettings` elevated: the same checks, local layer,
+event 1004 per change and immediate task update as the cmdlets below. The changes travel on that
+command line, so nothing a standard user can edit changes what the administrator approved. Values
+Group Policy sets are shown locked and are refused if sent. The outcome of each change is shown
+on the page and kept in `%ProgramData%\DeadLoad\settings` for a day. Every other setting: the
+cmdlets below.
+
+### With the cmdlets
+
+Run them from an elevated PowerShell (Windows PowerShell 5.1 or PowerShell 7); without
+administrator rights they stop with an error and write nothing. `-WhatIf` previews a change
+without rights or writes.
 
 ```powershell
 Import-Module "$env:ProgramFiles\DeadLoad\engine\DeadLoad\DeadLoad.psd1"

@@ -4,10 +4,10 @@
         exactly one compact JSON result object to stdout.
 
     .DESCRIPTION
-        Started by DeadLoadTray.exe without elevation. The tray decides what to show, but this
-        script re-reads the tray policy itself (machine policy > user policy > local > defaults)
-        so a stale menu, or a user starting the script by hand, cannot run an action that policy
-        has turned off.
+        Started by DeadLoadTray.exe. Every action but ApplySettings runs without elevation, in the
+        signed-in user's own context. The tray decides what to show, but this script re-reads the
+        tray policy itself (machine policy > user policy > local > defaults) so a stale menu, or a
+        user starting the script by hand, cannot run an action that policy has turned off.
 
         Actions:
           CleanTemp    Invoke-DeadLoad -Mode User (current profile, user-action categories, the
@@ -21,21 +21,32 @@
           Configuration
                        Get-DeadLoadConfiguration -Trace: the effective configuration with the
                        source of every value, written to a JSON file (too large for one stdout
-                       line) for the window's read-only Settings page. Not gated by policy: it
-                       only reads what policy says.
+                       line) for the window's Settings page, with the settings the window may
+                       change (catalog type and range) and the categories. Not gated by policy:
+                       it only reads what policy says.
+          ApplySettings
+                       The Settings page's Save, started elevated (one UAC prompt): applies the
+                       changes in -Changes through Set-DeadLoadSetting / Reset-DeadLoadSetting
+                       (event 1004 each; one re-apply of the scheduled tasks) and writes the
+                       outcome of every change to -OutputPath. Needs an elevated administrator.
+                       Only the settings the window offers are accepted; a setting Group Policy
+                       sets, or an invalid value, is rejected. Not gated by the tray policy:
+                       the approving administrator decides.
         Tray.AllowCleanTemp gates CleanTemp, Analyze and Clean: every way a user cleans their
         own files.
 
         stdout carries only the result (docs/design/ENGINE-UI-CONTRACT.md): { Action, Result,
-        Message } and per action Path (CollectLogs, Analyze, Clean, Configuration), FreedBytes
-        (CleanTemp, Clean), AnalysisId, EstimatedBytes, ItemCount (Analyze), DeletedCount,
-        SkippedCount (Clean), EngineVersion, SettingCount, RejectedCount (Configuration). Prose
-        goes to the verbose stream. Exit code 0 when the action was handled (whatever its
-        Result), 2 when Clean was refused (Result Refused), 1 when the script itself failed
-        (Result Failed).
+        Message } and per action Path (CollectLogs, Analyze, Clean, Configuration,
+        ApplySettings), FreedBytes (CleanTemp, Clean), AnalysisId, EstimatedBytes, ItemCount
+        (Analyze), DeletedCount, SkippedCount (Clean), EngineVersion, SettingCount,
+        RejectedCount (Configuration), AppliedCount, RejectedCount, FailedCount (ApplySettings).
+        Prose goes to the verbose stream. Exit code 0 when the action was handled (whatever its
+        Result), 2 when Clean was refused (Result Refused) or ApplySettings rejected a change
+        (Result Partial or Refused), 1 when the script itself failed or ApplySettings could not
+        write a change (Result Failed).
 
     .PARAMETER Action
-        CleanTemp, CollectLogs, Analyze, Clean or Configuration.
+        CleanTemp, CollectLogs, Analyze, Clean, Configuration or ApplySettings.
 
     .PARAMETER Categories
         Clean: the category ids the user selected, comma-separated (one argument under -File).
@@ -47,8 +58,17 @@
     .PARAMETER AnalysisId
         Clean: the id of the analysis the user reviewed; a different file is refused.
 
+    .PARAMETER Changes
+        ApplySettings: base64 of a UTF-8 JSON array of changes, each {"name":"<setting>",
+        "value":"<value>"} or {"name":"<setting>","reset":true}. On the command line, never in
+        a file: a standard user can change a file the elevated process reads after the
+        administrator approved, but not the command line the administrator approved.
+
     .PARAMETER OutputPath
         Configuration: the file to write. Default %LOCALAPPDATA%\DeadLoad\configuration.json.
+        ApplySettings: where to write the outcome of every change (no file when omitted). The
+        tray passes %ProgramData%\DeadLoad\settings\apply-<guid>.json: a folder the elevated
+        account (whoever approved) can write and the signed-in user can read but not change.
 
     .PARAMETER ModulePath
         The DeadLoad module manifest. Default: DeadLoad\DeadLoad.psd1 beside this script.
@@ -61,12 +81,17 @@
 
     .EXAMPLE
         powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File Invoke-DeadLoadUserAction.ps1 -Action Clean -Categories user.temp,autodesk.cer -AnalysisId 20261104T150000Z-1a2b3c4d
+
+    .EXAMPLE
+        powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File Invoke-DeadLoadUserAction.ps1 -Action ApplySettings -Changes W3sibmFtZSI6IkdlbmVyYWxcXFJlcG9ydE9ubHkiLCJ2YWx1ZSI6IjAifV0= -OutputPath C:\ProgramData\DeadLoad\settings\apply-test.json
+
+        From an elevated prompt: leaves report-only mode ([{"name":"General\\ReportOnly","value":"0"}]).
 #>
 [CmdletBinding()]
 param
 (
     [Parameter(Mandatory)]
-    [ValidateSet('CleanTemp', 'CollectLogs', 'Analyze', 'Clean', 'Configuration')]
+    [ValidateSet('CleanTemp', 'CollectLogs', 'Analyze', 'Clean', 'Configuration', 'ApplySettings')]
     [string]$Action,
 
     [string[]]$Categories,
@@ -76,6 +101,8 @@ param
     [string]$AnalysisId,
 
     [string]$OutputPath,
+
+    [string]$Changes,
 
     # Resolved in the body: Windows PowerShell 5.1 leaves $PSScriptRoot empty in param()
     # defaults of a script started with -File, so a default here fails to bind before any
@@ -490,23 +517,22 @@ function Invoke-DLUAConfiguration
 
     $engineVersion = $null
     if ($null -ne $Module) { $engineVersion = [string]$Module.Version }
+    # What the Settings editor needs beside the values: the settings the window may change, with
+    # the catalog's type and range, and the categories with their text and risk tier.
+    $info = & $Module { Get-DLWindowSettingInfo }
     $document = [pscustomobject][ordered]@{
         schemaVersion = 1
         product       = 'DeadLoad'
         engineVersion = $engineVersion
         createdUtc    = [DateTime]::UtcNow.ToString('o')
         settings      = $settings.ToArray()
+        editable      = @($info.Settings)
+        categories    = @($info.Categories)
     }
 
     $target = $OutputPath
     if (-not $target) { $target = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeadLoad\configuration.json' }
-    $folder = Split-Path -Path $target -Parent
-    if (-not [System.IO.Directory]::Exists($folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
-    # Write then rename, so the window never reads half a file.
-    $temporary = $target + '.tmp'
-    [System.IO.File]::WriteAllText($temporary, ($document | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
-    if ([System.IO.File]::Exists($target)) { [System.IO.File]::Replace($temporary, $target, [NullString]::Value) }
-    else { [System.IO.File]::Move($temporary, $target) }
+    Write-DLUAJsonFile -Path $target -Document $document
 
     $Result.Path = $target
     $Result.EngineVersion = $engineVersion
@@ -517,6 +543,176 @@ function Invoke-DLUAConfiguration
     if (@($engineWarnings).Count -gt 0) { $message = '{0} {1} warning(s).' -f $message, @($engineWarnings).Count }
     $Result.Message = $message
     Write-Verbose $message
+}
+
+function Write-DLUAJsonFile
+{
+    <#
+        .SYNOPSIS
+            Writes a JSON document atomically (write then rename, so the window never reads half
+            a file), UTF-8 without a byte order mark.
+
+        .PARAMETER ParentMustExist
+            The ApplySettings result: Initialize-DLUAResultFolder makes only the file's own folder.
+    #>
+    [CmdletBinding()]
+    param
+    (
+        [Parameter(Mandatory)] [string]$Path,
+        [Parameter(Mandatory)] [object]$Document,
+        [switch]$ParentMustExist
+    )
+
+    $folder = Split-Path -Path $Path -Parent
+    if ($ParentMustExist) { Initialize-DLUAResultFolder -Path $Path }
+    elseif (-not [System.IO.Directory]::Exists($folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
+    $temporary = $Path + '.tmp'
+    [System.IO.File]::WriteAllText($temporary, ($Document | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+    if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+    else { [System.IO.File]::Move($temporary, $Path) }
+}
+
+function Initialize-DLUAResultFolder
+{
+    # Makes the ApplySettings result file's own folder, never a missing parent above it: the
+    # elevated action must not build a folder tree where the installer made none.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Path)
+
+    $folder = Split-Path -Path $Path -Parent
+    if ([System.IO.Directory]::Exists($folder)) { return }
+    if (-not [System.IO.Directory]::Exists((Split-Path -Path $folder -Parent)))
+    {
+        throw ('The result folder {0} cannot be created: its parent does not exist.' -f $folder)
+    }
+    [void][System.IO.Directory]::CreateDirectory($folder)
+}
+
+function ConvertFrom-DLUAChanges
+{
+    <#
+        .SYNOPSIS
+            Decodes -Changes (base64 of a UTF-8 JSON array) into the change objects. Anything
+            else fails the whole request before a setting is touched.
+    #>
+    [CmdletBinding()]
+    param ([AllowEmptyString()] [string]$Text)
+
+    if (-not $Text) { throw 'No changes were passed (-Changes).' }
+    if ($Text.Length -gt 65536) { throw 'The changes are longer than 64 KB.' }
+    try
+    {
+        $bytes = [Convert]::FromBase64String($Text)
+        $json = (New-Object System.Text.UTF8Encoding $false, $true).GetString($bytes)
+    }
+    catch { throw '-Changes is not base64 of UTF-8 text.' }
+    if (-not $json.TrimStart().StartsWith('[')) { throw '-Changes is not a JSON array of changes.' }
+    try { $parsed = ConvertFrom-Json -InputObject $json }
+    catch { throw '-Changes is not a JSON array of changes.' }
+    # Windows PowerShell 5.1 emits a JSON array as one object, PowerShell 7 enumerates it (and an
+    # empty one as nothing); both end as one flat list here.
+    $items = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($item in @($parsed)) { if ($null -ne $item) { $items.Add($item) } }
+    return , $items.ToArray()
+}
+
+function Remove-DLUAOldResult
+{
+    # The result folder is the elevated account's; the user cannot remove what it wrote there,
+    # so each Save prunes the tray's earlier result files (apply-<guid>.json) older than a day.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Folder)
+
+    try
+    {
+        if (-not [System.IO.Directory]::Exists($Folder)) { return }
+        $cutoff = [DateTime]::UtcNow.AddDays(-1)
+        foreach ($file in [System.IO.Directory]::GetFiles($Folder, 'apply-*.json'))
+        {
+            if ([System.IO.Path]::GetFileName($file) -notmatch '^apply-[0-9a-f]{32}\.json$') { continue }
+            if ([System.IO.File]::GetLastWriteTimeUtc($file) -lt $cutoff) { [System.IO.File]::Delete($file) }
+        }
+    }
+    catch
+    {
+        Write-Verbose ('Old settings results not pruned: {0}' -f $_.Exception.Message)
+    }
+}
+
+function New-DLUAApplyDocument
+{
+    # The ApplySettings result file (docs/design/ENGINE-UI-CONTRACT.md section 11).
+    param
+    (
+        [Parameter(Mandatory)] [System.Collections.IDictionary]$Result,
+        [AllowNull()] [object]$Module,
+        [AllowEmptyCollection()] [object[]]$Rows = @(),
+        [AllowNull()] [object]$Schedule
+    )
+
+    $engineVersion = $null
+    if ($null -ne $Module) { $engineVersion = [string]$Module.Version }
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $account = $identity.Name }
+    finally { $identity.Dispose() }
+    return [pscustomobject][ordered]@{
+        schemaVersion = 1
+        product       = 'DeadLoad'
+        engineVersion = $engineVersion
+        createdUtc    = [DateTime]::UtcNow.ToString('o')
+        account       = $account
+        result        = $Result.Result
+        message       = $Result.Message
+        appliedCount  = $Result.AppliedCount
+        rejectedCount = $Result.RejectedCount
+        failedCount   = $Result.FailedCount
+        schedule      = $Schedule
+        changes       = @($Rows)
+    }
+}
+
+function Invoke-DLUAApplySettings
+{
+    <#
+        .SYNOPSIS
+            The window's Save: applies the decoded changes through the engine (which checks
+            elevation, the window's list, policy and the catalog itself), then writes the outcome
+            of every change to -OutputPath.
+    #>
+    [CmdletBinding()]
+    param
+    (
+        [Parameter(Mandatory)] [System.Collections.IDictionary]$Result,
+        [Parameter(Mandatory)] [object]$Module,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Items
+    )
+
+    # The result folder comes first: a Save whose outcome cannot be reported changes nothing.
+    if ($OutputPath) { Initialize-DLUAResultFolder -Path $OutputPath }
+    $outcome = & $Module { param($List) Invoke-DLWindowSettingChange -Change $List } $Items
+    $rows = @($outcome.Changes)
+    $applied = @($rows | Where-Object { $_.status -eq 'Applied' -or $_.status -eq 'Unchanged' }).Count
+    $rejected = @($rows | Where-Object { $_.status -eq 'Rejected' }).Count
+    $failed = @($rows | Where-Object { $_.status -eq 'Failed' }).Count
+    $Result.AppliedCount = $applied
+    $Result.RejectedCount = $rejected
+    $Result.FailedCount = $failed
+
+    if ($rows.Count -eq 0) { $Result.Result = 'Refused'; $message = 'Nothing was saved: the request named no setting.' }
+    elseif ($failed -gt 0) { $Result.Result = 'Failed'; $message = '{0} setting(s) saved; {1} could not be written; {2} rejected.' -f $applied, $failed, $rejected }
+    elseif ($rejected -gt 0 -and $applied -gt 0) { $Result.Result = 'Partial'; $message = '{0} setting(s) saved; {1} rejected.' -f $applied, $rejected }
+    elseif ($rejected -gt 0) { $Result.Result = 'Refused'; $message = 'Nothing was saved: {0} change(s) rejected.' -f $rejected }
+    else { $Result.Result = 'Success'; $message = '{0} setting(s) saved.' -f $applied }
+    if ($null -ne $outcome.Schedule -and -not $outcome.Schedule.ok) { $message = '{0} {1}' -f $message, $outcome.Schedule.message }
+    $Result.Message = $message
+    Write-Verbose $message
+
+    if ($OutputPath)
+    {
+        Remove-DLUAOldResult -Folder (Split-Path -Path $OutputPath -Parent)
+        Write-DLUAJsonFile -Path $OutputPath -Document (New-DLUAApplyDocument -Result $Result -Module $Module -Rows $rows -Schedule $outcome.Schedule) -ParentMustExist
+        $Result.Path = $OutputPath
+    }
 }
 
 function Format-DLUABytes
@@ -537,16 +733,20 @@ switch ($Action)
     'Analyze' { $result.Path = $null; $result.AnalysisId = $null; $result.EstimatedBytes = [int64]0; $result.ItemCount = 0 }
     'Clean' { $result.Path = $null; $result.FreedBytes = [int64]0; $result.DeletedCount = 0; $result.SkippedCount = 0 }
     'Configuration' { $result.Path = $null; $result.EngineVersion = $null; $result.SettingCount = 0; $result.RejectedCount = 0 }
+    'ApplySettings' { $result.Path = $null; $result.AppliedCount = 0; $result.RejectedCount = 0; $result.FailedCount = 0 }
     default { $result.FreedBytes = [int64]0 }
 }
 $exitCode = 0
+$module = $null
 
 try
 {
     $policy = $null
     $disabled = $false
     # Configuration only reads the effective configuration, policy included: no switch gates it.
-    if ($Action -ne 'Configuration')
+    # ApplySettings runs elevated for an administrator who approved it: the tray policy, which
+    # governs what users do with their own files, does not gate it.
+    if ($Action -ne 'Configuration' -and $Action -ne 'ApplySettings')
     {
         $policy = Get-DLUATrayPolicy
         # The review flow cleans the user's own files, as CleanTemp does: one policy gates both.
@@ -562,6 +762,9 @@ try
     }
     if (-not $disabled)
     {
+        # Decoded before the module loads: a malformed request changes nothing.
+        $items = $null
+        if ($Action -eq 'ApplySettings') { $items = ConvertFrom-DLUAChanges -Text $Changes }
         if (-not $ModulePath) { $ModulePath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'DeadLoad\DeadLoad.psd1' }
         $module = @(Import-Module -Name $ModulePath -ErrorAction Stop -Verbose:$false -PassThru) | Select-Object -First 1
         switch ($Action)
@@ -570,9 +773,11 @@ try
             'Analyze' { Invoke-DLUAAnalyze -Result $result }
             'Clean' { Invoke-DLUAClean -Result $result }
             'Configuration' { Invoke-DLUAConfiguration -Result $result -Module $module }
+            'ApplySettings' { Invoke-DLUAApplySettings -Result $result -Module $module -Items $items }
             default { Invoke-DLUACollectLogs -Result $result -Policy $policy }
         }
-        if ($result.Result -eq 'Refused') { $exitCode = 2 }
+        if ($result.Result -eq 'Refused' -or ($Action -eq 'ApplySettings' -and $result.Result -eq 'Partial')) { $exitCode = 2 }
+        if ($Action -eq 'ApplySettings' -and $result.Result -eq 'Failed') { $exitCode = 1 }
     }
 }
 catch
@@ -581,6 +786,17 @@ catch
     $result.Message = $_.Exception.Message
     Write-Verbose ('{0} failed: {1}' -f $Action, $_.Exception.Message)
     $exitCode = 1
+    # The tray reads the outcome from the file (an elevated process's stdout does not reach
+    # it), so a request that failed as a whole still says why there.
+    if ($Action -eq 'ApplySettings' -and $OutputPath)
+    {
+        try
+        {
+            Write-DLUAJsonFile -Path $OutputPath -Document (New-DLUAApplyDocument -Result $result -Module $module) -ParentMustExist
+            $result.Path = $OutputPath
+        }
+        catch { Write-Verbose ('Result file not written: {0}' -f $_.Exception.Message) }
+    }
 }
 
 Write-Output (ConvertTo-DLUAJson -Result $result)

@@ -1,0 +1,20 @@
+{
+  "$comment": "SAMPLE DATA: an invented ApplySettings result file (-Action ApplySettings -OutputPath), for the --render-samples harness and the self-test; not real data.",
+  "schemaVersion": 1,
+  "product": "DeadLoad",
+  "engineVersion": "0.1.0",
+  "createdUtc": "2026-11-04T16:41:12.0000000Z",
+  "account": "SAMPLE-PC\\admin",
+  "result": "Partial",
+  "message": "3 setting(s) saved; 1 rejected.",
+  "appliedCount": 3,
+  "rejectedCount": 1,
+  "failedCount": 0,
+  "schedule": { "ok": true, "message": "Scheduled tasks re-applied: Maintenance Updated, PressureCheck Updated, OnDemand Unchanged." },
+  "changes": [
+    { "name": "General\\ReportOnly", "action": "Set", "requested": "0", "oldValue": "1", "newValue": "0", "effectiveValue": "0", "effectiveSource": "Local", "status": "Applied", "error": null },
+    { "name": "Schedule\\PressureCheckTime", "action": "Set", "requested": "13:15", "oldValue": null, "newValue": "13:15", "effectiveValue": "13:15", "effectiveSource": "Local", "status": "Applied", "error": null },
+    { "name": "Categories\\autocad.movebak\\Enabled", "action": "Set", "requested": "1", "oldValue": null, "newValue": "1", "effectiveValue": "1", "effectiveSource": "Local", "status": "Applied", "error": null },
+    { "name": "Pressure\\FloorPercent", "action": "Set", "requested": "12", "oldValue": null, "newValue": null, "effectiveValue": "12", "effectiveSource": "Policy", "status": "Rejected", "error": "Set by Group Policy: Pressure\\FloorPercent stays \"12\". Change it in the policy." }
+  ]
+}

@@ -443,12 +443,41 @@ namespace DeadLoad.Tray.Ui
         }
     }
 
-    /// <summary>configuration.json written by -Action Configuration (Get-DeadLoadConfiguration -Trace).</summary>
+    /// <summary>One setting the window may change: configuration.json "editable", with the engine catalog's type and range.</summary>
+    internal sealed class EditableSetting
+    {
+        /// <summary>Canonical name (General\ReportOnly): what ApplySettings takes and returns.</summary>
+        public string Name;
+        /// <summary>The name in the settings rows (ReportOnly: General settings have no prefix).</summary>
+        public string TraceName;
+        public string Type;
+        public long? Min;
+        public long? Max;
+        public readonly List<string> Values = new List<string>();
+    }
+
+    /// <summary>One category as configuration.json "categories" describes it.</summary>
+    internal sealed class CategoryInfo
+    {
+        public string Id;
+        public string DisplayName;
+        public string Description;
+        public string Risk;
+        /// <summary>False: the window shows it read-only whatever the policy (revit.collabcache, revit.oldversions).</summary>
+        public bool Editable;
+    }
+
+    /// <summary>
+    /// configuration.json written by -Action Configuration (Get-DeadLoadConfiguration -Trace),
+    /// with the settings the window may change and the categories (ENGINE-UI-CONTRACT.md section 10).
+    /// </summary>
     internal sealed class ConfigurationSnapshot
     {
         public string EngineVersion;
         public DateTime? CreatedUtc;
         public readonly List<ConfigurationSetting> Settings = new List<ConfigurationSetting>();
+        public readonly List<EditableSetting> Editable = new List<EditableSetting>();
+        public readonly List<CategoryInfo> Categories = new List<CategoryInfo>();
 
         public static ConfigurationSnapshot Load(string path)
         {
@@ -471,7 +500,56 @@ namespace DeadLoad.Tray.Ui
                     Reason = Json.Str(s, "reason"),
                 });
             }
+            foreach (Dictionary<string, object> e in Json.Objects(root, "editable"))
+            {
+                var entry = new EditableSetting
+                {
+                    Name = Json.Str(e, "name"),
+                    TraceName = Json.Str(e, "traceName"),
+                    Type = Json.Str(e, "type"),
+                    Min = Json.LngOrNull(e, "min"),
+                    Max = Json.LngOrNull(e, "max"),
+                };
+                if (string.IsNullOrEmpty(entry.Name)) { continue; }
+                if (string.IsNullOrEmpty(entry.TraceName)) { entry.TraceName = entry.Name; }
+                entry.Values.AddRange(Json.Strings(e, "values"));
+                snapshot.Editable.Add(entry);
+            }
+            foreach (Dictionary<string, object> c in Json.Objects(root, "categories"))
+            {
+                var category = new CategoryInfo
+                {
+                    Id = Json.Str(c, "id"),
+                    DisplayName = Json.Str(c, "displayName"),
+                    Description = Json.Str(c, "description"),
+                    Risk = Json.Str(c, "risk"),
+                    Editable = Json.Bool(c, "editable"),
+                };
+                if (string.IsNullOrEmpty(category.Id)) { continue; }
+                if (string.IsNullOrEmpty(category.DisplayName)) { category.DisplayName = category.Id; }
+                snapshot.Categories.Add(category);
+            }
             return snapshot;
+        }
+
+        /// <summary>The value in effect for a trace name (an ignored, rejected value is not one), or null.</summary>
+        public ConfigurationSetting Effective(string traceName)
+        {
+            foreach (ConfigurationSetting s in Settings)
+            {
+                if (!s.Ignored && string.Equals(s.Name, traceName, StringComparison.OrdinalIgnoreCase)) { return s; }
+            }
+            return null;
+        }
+
+        /// <summary>The editable entry of a canonical setting name, or null when the window may not change it.</summary>
+        public EditableSetting FindEditable(string name)
+        {
+            foreach (EditableSetting e in Editable)
+            {
+                if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) { return e; }
+            }
+            return null;
         }
     }
 

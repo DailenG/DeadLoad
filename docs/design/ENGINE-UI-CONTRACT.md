@@ -1,12 +1,14 @@
-# Engine to UI contract: the user's cleanup review (Analyze, Review, Clean)
+# Engine to UI contract: the user's cleanup review (Analyze, Review, Clean) and the Settings page
 
-Status: implemented in design slice 3 (2026-11-04). Decisions: ARCHITECTURE D22 (risk tiers),
-D23 (Clean deletes only what was reviewed), D24 (review run semantics), D26 (where the files
-live). The DeadLoad window (slice 4) is built against this file only.
+Status: implemented in design slice 3 (2026-11-04); the Settings editor (sections 10 and 11) added
+2026-12-07. Decisions: ARCHITECTURE D22 (risk tiers), D23 (Clean deletes only what was reviewed),
+D24 (review run semantics), D26 (where the files live), D28 (local settings writer). The DeadLoad
+window (slice 4) is built against this file only.
 
-The window never deletes anything itself and never elevates. It starts
-`Invoke-DeadLoadUserAction.ps1` in the signed-in user's own context, reads one JSON line from
-stdout, and reads the two JSON files that line points to.
+The window never deletes anything itself. It starts `Invoke-DeadLoadUserAction.ps1` in the
+signed-in user's own context, reads one JSON line from stdout, and reads the JSON files that line
+points to. The one exception is the Settings page's Save (section 11): it starts the same script
+elevated, after one approval prompt, and reads the outcome from a result file.
 
 ## 1. Commands
 
@@ -553,7 +555,9 @@ field order and stdout lines are otherwise as produced.
 
 ## 10. Configuration (the window's Settings page)
 
-Added in design slice 4. Read-only: it reports the effective configuration and changes nothing.
+Added in design slice 4; the `editable` and `categories` fields added with the Settings editor
+(2026-12-07). It reads the effective configuration and changes nothing; the page's Save is
+section 11.
 
 ```
 %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<InstallRoot>\engine\Invoke-DeadLoadUserAction.ps1" -Action Configuration
@@ -575,11 +579,18 @@ on stdout. Exit codes as in section 2 (0 handled, 1 failed; never 2).
 | `EngineVersion` | The loaded module's version. |
 | `SettingCount`, `RejectedCount` | Rows in effect, and values ignored as invalid. |
 
-`configuration.json`: `schemaVersion` (1), `product`, `engineVersion`, `createdUtc`, and `settings`,
-one entry per trace row in engine order: `name` (the registry path below `DeadLoad`, for example
-`Pressure\FloorGB` or `Categories\user.temp\AgeDays`; General settings have no prefix), `value`
-(a string; lists joined with `; `), `source` (`Policy`, `UserPolicy`, `Local`, `Default`, or
-`Rejected:<source>` for a value ignored as invalid) and `reason` (why a value was rejected, else null).
+`configuration.json`: `schemaVersion` (1), `product`, `engineVersion`, `createdUtc`, and:
+
+| Field | Meaning |
+|---|---|
+| `settings` | One entry per trace row in engine order: `name` (the registry path below `DeadLoad`, for example `Pressure\FloorGB` or `Categories\user.temp\AgeDays`; General settings have no prefix), `value` (a string; lists joined with `; `), `source` (`Policy`, `UserPolicy`, `Local`, `Default`, or `Rejected:<source>` for a value ignored as invalid) and `reason` (why a value was rejected, else null). A rejected value is an extra row; the row in effect for the same name has the value used. |
+| `editable` | The settings the window may change (the same list ApplySettings enforces): `name` (canonical, `General\ReportOnly`: what ApplySettings takes), `traceName` (the `settings` row name, `ReportOnly`), `type` (`Bool`, `Int`, `Time`, `Days`, `String`), `min`, `max` (Int only, else null) and `values` (Enum only, else null), from the engine's catalog (`Data\Settings.psd1`). |
+| `categories` | Every category in engine order: `id`, `displayName`, `description` (the text the ADMX and the analysis carry), `risk` (`Routine`, `Review`, `Restricted`) and `editable` (false for `revit.collabcache` and `revit.oldversions`, which the window shows read-only). |
+
+The window lists `editable` in five cards; a setting not in `editable`, or whose `source` is
+`Policy` or `UserPolicy`, is shown locked ("Set by Group Policy", or "Change with Group Policy or
+Set-DeadLoadSetting") and never sent. It checks values with `type`, `min` and `max` (and the
+Folders shape rules) before it sends them; the elevated action checks them again.
 
 Real output of the real script and engine under Windows PowerShell 5.1 on 2026-11-04, on a machine
 with no DeadLoad policy set. The run passed `-OutputPath` to a temporary folder; `Path` is shown here
@@ -592,3 +603,186 @@ as the default location with the profile folder as `alice`. Only the first rows 
 ```json
 [{"name":"Enabled","value":"1","source":"Default","reason":null},{"name":"ReportOnly","value":"0","source":"Default","reason":null},{"name":"TimeBudgetMinutes","value":"20","source":"Default","reason":null}]
 ```
+
+## 11. ApplySettings (the Settings page's Save)
+
+Added with the Settings editor (ARCHITECTURE D28, 2026-12-07). The only action the window starts
+elevated, and the only one that changes anything outside the user's own profile.
+
+```
+ShellExecuteEx verb "runas", window hidden, the DeadLoad window as owner of the approval prompt:
+%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "<InstallRoot>\engine\Invoke-DeadLoadUserAction.ps1" -Action ApplySettings -Changes <base64> -OutputPath "%ProgramData%\DeadLoad\settings\apply-<guid>.json"
+```
+
+| Argument | Meaning |
+|---|---|
+| `-Changes <base64>` | Required. Base64 of a UTF-8 JSON array, one object per change: `{"name":"<setting>","value":"<value>"}`, or `{"name":"<setting>","reset":true}` to remove the local value (policy or the default applies again). Names as `editable[].name`; values as strings (numbers and true/false are accepted). At most 100 changes and 64 KB. |
+| `-OutputPath <file>` | The result file (below). The window passes a new `apply-<32 hex>.json` in `%ProgramData%\DeadLoad\settings`. The folder is created when missing, but never a missing folder above it; without `-OutputPath` only stdout reports. |
+
+**Why the command line.** The changes travel on the command line, never in a file the user can
+write: with over-the-shoulder elevation an administrator approves this exact command line, and a
+standard user could change a file between that approval and the elevated read; the command line
+of the approved process cannot change.
+
+**Why `%ProgramData%\DeadLoad\settings`.** The elevated account may not be the signed-in user
+(over-the-shoulder elevation). The data folder's protected ACL (SYSTEM and Administrators full
+control, Users read) lets whichever administrator approved write there and every user read the
+result, and a standard user cannot place a link there that would redirect the elevated write, as
+they could in their own `%LOCALAPPDATA%`. Each run prunes the window's result files older than a
+day (`apply-<32 hex>.json` only).
+
+What the action does, in order:
+
+1. Decodes `-Changes`; anything but base64 of a JSON array fails the request (exit 1) before the
+   engine loads.
+2. Makes the result folder; a missing parent fails the request (exit 1) before anything changes.
+3. Requires an elevated administrator; otherwise exit 1 and nothing changes (a standard user who
+   starts it by hand, or a user whose approval was by an account without rights).
+4. Checks each change and **rejects** it (nothing written for it) when its name is unknown, it is
+   not in the window's list (`editable`: Mode, Schedule, Disk pressure, Notifications, category
+   Enabled except `revit.collabcache` and `revit.oldversions`, MOVEBAK `Folders` and
+   `ReadUserSetting`), it is named twice, Group Policy sets it (`Policy` or `UserPolicy`; it is not
+   written beneath the policy), or the catalog refuses its value. The window is not trusted with
+   any of this.
+5. Applies each other change with `Set-DeadLoadSetting` or `Reset-DeadLoadSetting`: the same
+   catalog checks, event 1004 per change with the old and new value and the approving account, no
+   write and no event for a value already set.
+6. Re-applies the scheduled tasks **once**, after the last change, when a Schedule setting or
+   `General\TimeBudgetMinutes` changed (a failure there is reported, the settings stay saved; the
+   next run repairs the tasks).
+7. Writes the result file, prints one JSON line, exits.
+
+Not gated by any tray policy: the approving administrator decides. `-NoEventLog` does not apply
+(event 1004 is the audit record of the change). Tray settings read as user policy are those of the
+elevated account; the window locks the signed-in user's own user policy values itself.
+
+| Exit code | Result | Meaning |
+|---|---|---|
+| 0 | `Success` | Every change applied (or was already set). |
+| 2 | `Partial` | Some changes applied, some rejected. |
+| 2 | `Refused` | Every change rejected, or none sent; nothing changed. |
+| 1 | `Failed` | The request failed as a whole (decode, folder, not elevated, module), or a change could not be written; the rows say which applied. |
+
+stdout (not seen by the window, which cannot redirect an elevated process): `Action`, `Result`,
+`Message`, `Path` (the result file, null when none was written), `AppliedCount`, `RejectedCount`,
+`FailedCount`.
+
+The result file (write then rename, UTF-8 without a byte order mark), written for every outcome
+the folder allows, failures included:
+
+| Field | Meaning |
+|---|---|
+| `schemaVersion` | 1. |
+| `product`, `engineVersion`, `createdUtc` | As `configuration.json`; `engineVersion` null when the module did not load. |
+| `account` | The Windows account that ran it (the approving administrator). |
+| `result`, `message` | As stdout `Result` and `Message`. |
+| `appliedCount`, `rejectedCount`, `failedCount` | As stdout. |
+| `schedule` | Null when no schedule setting changed; else `ok` (false when the tasks were not updated) and `message`. |
+| `changes` | One row per change, in request order: `name` (canonical), `action` (`Set`, `Reset`), `requested`, `oldValue` (local value before; null when not set), `newValue` (local value after), `effectiveValue`, `effectiveSource` (`Policy`, `UserPolicy`, `Local`, `Default`), `status` (`Applied`, `Unchanged`, `Rejected`, `Failed`) and `error` (why not, else null). Values are strings. |
+
+The window waits for the process (up to 10 minutes; an elevated process cannot be stopped from
+there), reads the file, shows one notice with what was saved and each change that was not (and its
+reason next to the field), keeps the edits that were not saved, and runs `-Action Configuration`
+again. A canceled approval prompt (Win32 error 1223) is "Not saved"; every edit stays. The same
+path serves an administrator who is signed in (consent prompt) and a standard user (an
+administrator's credentials). The render harness never starts it.
+
+Real output of the real script and engine (unsigned 0.2.1 test build) under Windows PowerShell 5.1
+in Windows Sandbox on 2026-12-07, from the acceptance run's `WindowSettings` step: one request with
+five valid changes, one category the window keeps read-only, one setting outside the window's list,
+one Group Policy sets (`Pressure\FloorGB` = 50 in the policy key) and one invalid time. Exit code 2.
+The account is shown as `SANDBOX\admin`; three applied rows are left out:
+
+```json
+{
+  "schemaVersion": 1,
+  "product": "DeadLoad",
+  "engineVersion": "0.2.1",
+  "createdUtc": "2026-12-07T19:50:58.9724340Z",
+  "account": "SANDBOX\\admin",
+  "result": "Partial",
+  "message": "5 setting(s) saved; 4 rejected.",
+  "appliedCount": 5,
+  "rejectedCount": 4,
+  "failedCount": 0,
+  "schedule": {
+    "ok": true,
+    "message": "Scheduled tasks re-applied: Maintenance Updated, PressureCheck Updated, OnDemand Updated."
+  },
+  "changes": [
+    {
+      "name": "General\\ReportOnly",
+      "action": "Set",
+      "requested": "0",
+      "oldValue": "1",
+      "newValue": "0",
+      "effectiveValue": "0",
+      "effectiveSource": "Local",
+      "status": "Applied",
+      "error": null
+    },
+    {
+      "name": "Schedule\\MaintenanceTime",
+      "action": "Set",
+      "requested": "04:30",
+      "oldValue": null,
+      "newValue": "04:30",
+      "effectiveValue": "04:30",
+      "effectiveSource": "Local",
+      "status": "Applied",
+      "error": null
+    },
+    {
+      "name": "Categories\\revit.collabcache\\Enabled",
+      "action": "Set",
+      "requested": "1",
+      "oldValue": null,
+      "newValue": null,
+      "effectiveValue": null,
+      "effectiveSource": null,
+      "status": "Rejected",
+      "error": "Categories\\revit.collabcache\\Enabled is changed only with Group Policy or Set-DeadLoadSetting, not from the DeadLoad window."
+    },
+    {
+      "name": "General\\MaxItemsPerRun",
+      "action": "Set",
+      "requested": "5",
+      "oldValue": null,
+      "newValue": null,
+      "effectiveValue": null,
+      "effectiveSource": null,
+      "status": "Rejected",
+      "error": "General\\MaxItemsPerRun cannot be changed from the DeadLoad window; use Group Policy or Set-DeadLoadSetting."
+    },
+    {
+      "name": "Pressure\\FloorGB",
+      "action": "Set",
+      "requested": "40",
+      "oldValue": null,
+      "newValue": null,
+      "effectiveValue": "50",
+      "effectiveSource": "Policy",
+      "status": "Rejected",
+      "error": "Set by Group Policy: Pressure\\FloorGB stays \"50\". Change it in the policy."
+    },
+    {
+      "name": "Schedule\\PressureCheckTime",
+      "action": "Set",
+      "requested": "25:00",
+      "oldValue": null,
+      "newValue": null,
+      "effectiveValue": "12:30",
+      "effectiveSource": "Default",
+      "status": "Rejected",
+      "error": "Invalid value \"25:00\" for Schedule\\PressureCheckTime: expected HH:mm."
+    }
+  ]
+}
+```
+
+Rejection texts: `Unknown setting ...` / `Unknown category id ...` (from the catalog), `<name>
+cannot be changed from the DeadLoad window; use Group Policy or Set-DeadLoadSetting.`, `<name> is
+changed only with Group Policy or Set-DeadLoadSetting, not from the DeadLoad window.` (the two
+Revit categories), `<name> is named more than once in this request.`, `Set by Group Policy:
+<name> stays "<value>". Change it in the policy.`, `Invalid value "<v>" for <name>: <reason>.`
+(`expected HH:mm`, `above maximum 90`, `<entry>: network paths are not allowed`, ...).

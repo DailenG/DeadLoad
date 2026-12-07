@@ -32,8 +32,10 @@ standalone testers.
   and checksums.
 - Engine safety: privileged file operations by handle (no junction swap between check and act),
   journal archives replaced atomically, one engine run at a time.
-- Settings without regedit: `Set-DeadLoadSetting`, `Reset-DeadLoadSetting`,
-  `Enable-/Disable-DeadLoadCategory`; schedule changes apply at once; report-only can be turned off.
+- Settings without regedit: the DeadLoad window's Settings page (one administrator prompt, values
+  set by Group Policy shown locked) changes mode, schedule, disk pressure, categories (AutoCAD
+  MOVEBAK included) and notifications; `Set-DeadLoadSetting`, `Reset-DeadLoadSetting` and
+  `Enable-/Disable-DeadLoadCategory` cover every setting from PowerShell.
 - MIT license; docs that describe only what ships; the website publishes on release.
 
 Exit: signed `v0.2.0` assets with valid timestamped signatures; junction-swap, interrupted-archive and
@@ -48,11 +50,7 @@ The build a standalone user can be sent with nothing else: one link, double-clic
 the window.
 
 - Start menu "DeadLoad" and "DeadLoad diagnostic"; winget manifest for the setup EXE.
-- Settings editor in the DeadLoad window (one administrator prompt, values set by Group Policy shown
-  locked): mode, schedule, which categories (AutoCAD categories including MOVEBAK can be turned on
-  here), disk pressure, notifications.
-- First-run card (report-only by default during 0.x, "Switch to Clean" one click away); report-only
-  visible everywhere.
+- First-run card (report-only by default during 0.x, "Switch to Clean" one click away).
 - Diagnostic as a signed EXE for people without DeadLoad; Help and feedback menu.
 - User guide; winget.
 

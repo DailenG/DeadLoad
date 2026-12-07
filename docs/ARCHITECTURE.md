@@ -127,6 +127,7 @@ Public commands (module `DeadLoad`):
 | `Get-DeadLoadStatus` | Free space, pressure state, last run summary (reads `last-run.json`; does not scan). |
 | `Export-DeadLoadSupportBundle [-Days 7] [-Destination <dir>]` | Current user: zip journals, worker logs, dumps, AutoCAD error logs and CER reports from the last N days, plus `diagnostic.json` (the share-safe footprint from the installed probe; a warning when it cannot be added). Read-shares open files. Returns the zip `FileInfo`. |
 | `Sync-DeadLoadSchedule` | Re-applies task triggers from the effective schedule settings (D15). |
+| `Invoke-DeadLoadUserAction.ps1 -Action ApplySettings -Changes <base64 JSON> -OutputPath <file>` | The window's Save (D28): elevated; applies the window's settings through `Set-`/`Reset-DeadLoadSetting` (event 1004 each, one task re-apply), rejects settings outside the window's list, set by policy or invalid; result file per change; exit 0/2/1 (contract section 11). |
 | `Set-DeadLoadSetting -Name <name> -Value <v>` / `Reset-DeadLoadSetting -Name <name[]>` | Write or remove one local value in `HKLM\SOFTWARE\DeadLoad`, validated by the settings catalog; never the Policies key; warns when policy wins; schedule settings and `TimeBudgetMinutes` re-apply the tasks; event 1004 per change (D28). Returns `Name, OldValue, NewValue, EffectiveValue, EffectiveSource`. |
 | `Get-DeadLoadCategory [-Id <id[]>]` | Categories with `Id, DisplayName, Risk, Enabled, EnabledSource`. |
 | `Enable-DeadLoadCategory -Id <id[]>` / `Disable-DeadLoadCategory -Id <id[]>` | `Categories\<id>\Enabled` = 1 / 0 through `Set-DeadLoadSetting`. |
@@ -420,7 +421,7 @@ off. Reads `%ProgramData%\DeadLoad\last-run.json` and tray policy; polls free sp
 | Request a cleanup | Starts `\DeadLoad\OnDemand` via `Schedule.Service` (menu and the window's "This computer" card share the watch for the finished run) |
 | Collect my logs for support | `-Action CollectLogs`; zip to Desktop or `SupportShare`; shows the path |
 | Analyze, Review, Clean (DeadLoad window) | `-Action Analyze`, then `-Action Clean -Categories <ids> -AnalysisId <id>`; contract in `docs/design/ENGINE-UI-CONTRACT.md`; gated by `AllowCleanTemp` (D23) |
-| Settings page (DeadLoad window) | `-Action Configuration`: `Get-DeadLoadConfiguration -Trace` written to `%LOCALAPPDATA%\DeadLoad\configuration.json`; read-only; not gated (contract section 10) |
+| Settings page (DeadLoad window) | Reads `-Action Configuration` (values, sources, the window's editable list and the categories; contract section 10); Save runs `-Action ApplySettings` elevated after one UAC prompt, changes on the command line, result in `%ProgramData%\DeadLoad\settings` (section 11); policy-set values locked; not gated by tray policy |
 | Open my journals folder | Newest `%LOCALAPPDATA%\Autodesk\Revit\Autodesk Revit <year>\Journals` |
 | View last report | The DeadLoad window's Details page: `last-run.json` per category, the user's `last-cleanup.json`, raw JSON on request |
 

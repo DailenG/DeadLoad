@@ -110,6 +110,40 @@ function Get-DeadLoadConfiguration
     [pscustomobject][ordered]@{ Name = 'Pressure\TargetGB'; Value = '900000'; Source = 'Rejected:Policy'; Reason = 'above the maximum' }
 }
 
+# Internal functions the script reaches through the module (& $module { ... }); not exported.
+function Get-DLWindowSettingInfo
+{
+    Write-StubCall -Command 'Get-DLWindowSettingInfo' -Parameters @{}
+    [pscustomobject]@{
+        Settings   = @([pscustomobject][ordered]@{ name = 'Pressure\FloorGB'; traceName = 'Pressure\FloorGB'; type = 'Int'; min = 0; max = 100000; values = $null })
+        Categories = @([pscustomobject][ordered]@{ id = 'autocad.movebak'; displayName = 'AutoCAD backup files'; description = 'Drawing backups.'; risk = 'Restricted'; editable = $true })
+    }
+}
+
+function Invoke-DLWindowSettingChange
+{
+    param ([object[]]$Change)
+
+    $names = @($Change | ForEach-Object { [string]$_.name })
+    $values = @($Change | ForEach-Object { [string]$_.value })
+    Write-StubCall -Command 'Invoke-DLWindowSettingChange' -Parameters @{ Names = $names; Values = $values; Count = @($Change).Count }
+    if ($env:DEADLOAD_STUB_THROW) { throw 'Changing DeadLoad settings needs administrator rights: run PowerShell as administrator (elevated) and try again.' }
+    $rows = @()
+    $index = 0
+    foreach ($item in $Change)
+    {
+        $status = 'Applied'
+        $error = $null
+        if ($env:DEADLOAD_STUB_APPLY -eq 'AllRejected' -or ($env:DEADLOAD_STUB_APPLY -eq 'Rejected' -and $index -eq 1)) { $status = 'Rejected'; $error = 'Set by Group Policy.' }
+        if ($env:DEADLOAD_STUB_APPLY -eq 'Failed' -and $index -eq 0) { $status = 'Failed'; $error = 'Access is denied.' }
+        $rows += [pscustomobject][ordered]@{ name = [string]$item.name; action = 'Set'; requested = [string]$item.value; oldValue = '1'; newValue = [string]$item.value; effectiveValue = [string]$item.value; effectiveSource = 'Local'; status = $status; error = $error }
+        $index++
+    }
+    $schedule = $null
+    if ($env:DEADLOAD_STUB_APPLY -eq 'ScheduleWarn') { $schedule = [pscustomobject][ordered]@{ ok = $false; message = 'The setting is saved, but the scheduled tasks were not updated.' } }
+    [pscustomobject]@{ Changes = $rows; Schedule = $schedule }
+}
+
 Export-ModuleMember -Function Invoke-DeadLoad, Export-DeadLoadSupportBundle, Invoke-DeadLoadAnalysis, Invoke-DeadLoadCleanup, Get-DeadLoadConfiguration
 '@
 
@@ -157,7 +191,7 @@ Export-ModuleMember -Function Invoke-DeadLoad, Export-DeadLoadSupportBundle, Inv
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
         $info.EnvironmentVariables['DEADLOAD_TEST_TRAYPOLICY'] = $Sandbox.PolicyPath
-        foreach ($name in 'DEADLOAD_STUB_WARN', 'DEADLOAD_STUB_DIAGWARN', 'DEADLOAD_STUB_THROW', 'DEADLOAD_STUB_RESULT') { [void]$info.EnvironmentVariables.Remove($name) }
+        foreach ($name in 'DEADLOAD_STUB_WARN', 'DEADLOAD_STUB_DIAGWARN', 'DEADLOAD_STUB_THROW', 'DEADLOAD_STUB_RESULT', 'DEADLOAD_STUB_APPLY') { [void]$info.EnvironmentVariables.Remove($name) }
         foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = [string]$Environment[$name] }
 
         $process = [System.Diagnostics.Process]::Start($info)
@@ -549,9 +583,10 @@ Describe 'Invoke-DeadLoadUserAction Configuration' {
         $run.Result.RejectedCount | Should -Be 1
         $run.Result.EngineVersion | Should -Match '^\d+\.\d+'
         $run.Result.Message | Should -Match '4 setting\(s\) read; 1 value\(s\) ignored'
-        $run.Calls.Count | Should -Be 1
+        $run.Calls.Count | Should -Be 2
         $run.Calls[0].Command | Should -Be 'Get-DeadLoadConfiguration'
         $run.Calls[0].Parameters.Trace | Should -BeTrue
+        $run.Calls[1].Command | Should -Be 'Get-DLWindowSettingInfo'
 
         [System.IO.File]::Exists($target) | Should -BeTrue
         [System.IO.File]::Exists($target + '.tmp') | Should -BeFalse
@@ -569,6 +604,16 @@ Describe 'Invoke-DeadLoadUserAction Configuration' {
         $ignored.name | Should -Be 'Pressure\TargetGB'
         $ignored.reason | Should -Be 'above the maximum'
         @($document.settings | Where-Object { $_.name -eq 'Enabled' })[0].value | Should -Be '1'
+        $editable = @($document.editable)
+        $editable.Count | Should -Be 1
+        $editable[0].name | Should -Be 'Pressure\FloorGB'
+        $editable[0].type | Should -Be 'Int'
+        $editable[0].max | Should -Be 100000
+        $categories = @($document.categories)
+        $categories.Count | Should -Be 1
+        $categories[0].id | Should -Be 'autocad.movebak'
+        $categories[0].risk | Should -Be 'Restricted'
+        $categories[0].editable | Should -BeTrue
     }
 
     It 'replaces an existing file and reads policy even when every tray action is turned off' {
@@ -604,5 +649,161 @@ Describe 'Invoke-DeadLoadUserAction Configuration' {
         $run.Result.Path | Should -BeNullOrEmpty
         $run.Result.SettingCount | Should -Be 0
         [System.IO.File]::Exists($target) | Should -BeFalse
+    }
+}
+
+Describe 'Invoke-DeadLoadUserAction ApplySettings' {
+    BeforeAll {
+        function script:ConvertTo-DLUAChanges
+        {
+            param ([string]$Json)
+            return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Json))
+        }
+
+        function script:Invoke-DLUAApply
+        {
+            param ([pscustomobject]$Sandbox, [string]$Json, [hashtable]$Environment = @{}, [string]$Changes)
+            if (-not $PSBoundParameters.ContainsKey('Changes')) { $Changes = ConvertTo-DLUAChanges -Json $Json }
+            $target = Join-Path $Sandbox.Root ('settings\apply-{0}.json' -f [guid]::NewGuid().ToString('N'))
+            $run = Invoke-DLUAScript -Sandbox $Sandbox -Action ApplySettings -Arguments ('-Changes {0} -OutputPath "{1}"' -f $Changes, $target) -Environment $Environment
+            $document = $null
+            if ([System.IO.File]::Exists($target)) { $document = [System.IO.File]::ReadAllText($target) | ConvertFrom-Json }
+            $run | Add-Member -NotePropertyName Target -NotePropertyValue $target
+            $run | Add-Member -NotePropertyName Document -NotePropertyValue $document
+            return $run
+        }
+
+        $script:TwoChanges = '[{"name":"General\\ReportOnly","value":"0"},{"name":"Schedule\\MaintenanceTime","value":"04:30"}]'
+    }
+    BeforeEach { $script:sb = New-DLUASandbox }
+    AfterEach { Remove-DLSandbox -Sandbox $script:sb }
+
+    It 'passes the decoded changes to the engine, writes every outcome to the result file and exits 0' {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges
+
+        $run.ExitCode | Should -Be 0
+        $run.Lines.Count | Should -Be 1
+        (Get-DLUAPropertyNames -Object $run.Result) -join ',' | Should -Be 'Action,AppliedCount,FailedCount,Message,Path,RejectedCount,Result'
+        $run.Result.Action | Should -Be 'ApplySettings'
+        $run.Result.Result | Should -Be 'Success'
+        $run.Result.Message | Should -Be '2 setting(s) saved.'
+        $run.Result.AppliedCount | Should -Be 2
+        $run.Result.Path | Should -Be $run.Target
+        $call = @($run.Calls | Where-Object { $_.Command -eq 'Invoke-DLWindowSettingChange' })[0]
+        @($call.Parameters.Names) -join ',' | Should -Be 'General\ReportOnly,Schedule\MaintenanceTime'
+        @($call.Parameters.Values) -join ',' | Should -Be '0,04:30'
+
+        [System.IO.File]::Exists($run.Target + '.tmp') | Should -BeFalse
+        @($run.Document.PSObject.Properties.Name) -join ',' | Should -Be 'schemaVersion,product,engineVersion,createdUtc,account,result,message,appliedCount,rejectedCount,failedCount,schedule,changes'
+        $run.Document.result | Should -Be 'Success'
+        $run.Document.account | Should -Not -BeNullOrEmpty
+        $run.Document.schedule | Should -BeNullOrEmpty
+        $rows = @($run.Document.changes)
+        $rows.Count | Should -Be 2
+        @($rows[0].PSObject.Properties.Name) -join ',' | Should -Be 'name,action,requested,oldValue,newValue,effectiveValue,effectiveSource,status,error'
+        $rows[1].newValue | Should -Be '04:30'
+        $rows[1].status | Should -Be 'Applied'
+    }
+
+    It 'decodes a single change and an empty list the same way on every host' {
+        $one = Invoke-DLUAApply -Sandbox $script:sb -Json '[{"name":"Tray\\NotifyOnCompletion","value":1}]'
+        $one.ExitCode | Should -Be 0
+        $call = @($one.Calls | Where-Object { $_.Command -eq 'Invoke-DLWindowSettingChange' })[0]
+        $call.Parameters.Count | Should -Be 1
+        @($call.Parameters.Values) -join ',' | Should -Be '1'
+
+        $none = Invoke-DLUAApply -Sandbox $script:sb -Json '[]'
+        $none.ExitCode | Should -Be 2
+        $none.Result.Result | Should -Be 'Refused'
+        $none.Document.result | Should -Be 'Refused'
+    }
+
+    It 'exits 2 with Result <Result> when <Label>' -ForEach @(
+        @{ Label = 'one change is rejected'; Mode = 'Rejected'; Result = 'Partial'; Applied = 1; Rejected = 1; Message = '1 setting(s) saved; 1 rejected.' }
+        @{ Label = 'every change is rejected'; Mode = 'AllRejected'; Result = 'Refused'; Applied = 0; Rejected = 2; Message = 'Nothing was saved: 2 change(s) rejected.' }
+    ) {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges -Environment @{ DEADLOAD_STUB_APPLY = $Mode }
+        $run.ExitCode | Should -Be 2
+        $run.Result.Result | Should -Be $Result
+        $run.Result.AppliedCount | Should -Be $Applied
+        $run.Result.RejectedCount | Should -Be $Rejected
+        $run.Result.Message | Should -Be $Message
+        $run.Document.result | Should -Be $Result
+        @($run.Document.changes | Where-Object { $_.status -eq 'Rejected' })[0].error | Should -Be 'Set by Group Policy.'
+    }
+
+    It 'exits 1 with Result Failed when a change could not be written' {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges -Environment @{ DEADLOAD_STUB_APPLY = 'Failed' }
+        $run.ExitCode | Should -Be 1
+        $run.Result.Result | Should -Be 'Failed'
+        $run.Result.FailedCount | Should -Be 1
+        $run.Result.AppliedCount | Should -Be 1
+        $run.Document.failedCount | Should -Be 1
+    }
+
+    It 'adds a schedule re-apply warning to the message' {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges -Environment @{ DEADLOAD_STUB_APPLY = 'ScheduleWarn' }
+        $run.ExitCode | Should -Be 0
+        $run.Result.Message | Should -Match 'scheduled tasks were not updated'
+        $run.Document.schedule.ok | Should -BeFalse
+    }
+
+    It 'exits 1 and records why in the result file when -Changes is <Label>, without loading the engine' -ForEach @(
+        @{ Label = 'not base64'; Changes = 'not*base64'; Reason = '*not base64*' }
+        @{ Label = 'a JSON object, not an array'; Changes = 'eyJuYW1lIjoiUmVwb3J0T25seSJ9'; Reason = '*not a JSON array*' }
+        @{ Label = 'not JSON'; Changes = 'W25vdCBqc29u'; Reason = '*not a JSON array*' }
+    ) {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Changes $Changes
+        $run.ExitCode | Should -Be 1
+        $run.Lines.Count | Should -Be 1
+        (Get-DLUAPropertyNames -Object $run.Result) -join ',' | Should -Be 'Action,AppliedCount,FailedCount,Message,Path,RejectedCount,Result'
+        $run.Result.Result | Should -Be 'Failed'
+        $run.Result.Message | Should -BeLike $Reason
+        $run.Calls.Count | Should -Be 0
+        $run.Document.result | Should -Be 'Failed'
+        $run.Document.message | Should -BeLike $Reason
+        @($run.Document.changes).Count | Should -Be 0
+    }
+
+    It 'exits 1 with the engine''s reason when the account is not an elevated administrator' {
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges -Environment @{ DEADLOAD_STUB_THROW = '1' }
+        $run.ExitCode | Should -Be 1
+        $run.Result.Result | Should -Be 'Failed'
+        $run.Result.Message | Should -Match 'administrator'
+        $run.Document.result | Should -Be 'Failed'
+        $run.Document.engineVersion | Should -Match '^\d+\.\d+'
+    }
+
+    It 'is not gated by the tray policy that turns off the user actions' {
+        [System.IO.File]::WriteAllText($script:sb.PolicyPath, '@{ AllowCleanTemp = 0; AllowCollectLogs = 0 }', (New-Object System.Text.UTF8Encoding $false))
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges
+        $run.ExitCode | Should -Be 0
+        $run.Result.Result | Should -Be 'Success'
+    }
+
+    It 'never creates a missing folder above the result folder' {
+        $target = Join-Path $script:sb.Root 'missing\settings\apply-0.json'
+        $run = Invoke-DLUAScript -Sandbox $script:sb -Action ApplySettings -Arguments ('-Changes {0} -OutputPath "{1}"' -f (ConvertTo-DLUAChanges -Json $script:TwoChanges), $target)
+        $run.ExitCode | Should -Be 1
+        $run.Result.Message | Should -Match 'parent does not exist'
+        [System.IO.Directory]::Exists((Join-Path $script:sb.Root 'missing')) | Should -BeFalse
+        @($run.Calls | Where-Object { $_.Command -eq 'Invoke-DLWindowSettingChange' }).Count | Should -Be 0
+    }
+
+    It 'prunes the tray''s result files older than a day and keeps the rest' {
+        $folder = Join-Path $script:sb.Root 'settings'
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        $old = Join-Path $folder ('apply-{0}.json' -f ('a' * 32))
+        $recent = Join-Path $folder ('apply-{0}.json' -f ('b' * 32))
+        $other = Join-Path $folder 'apply-notes.json'
+        foreach ($file in $old, $recent, $other) { [System.IO.File]::WriteAllText($file, '{}') }
+        [System.IO.File]::SetLastWriteTimeUtc($old, [DateTime]::UtcNow.AddDays(-2))
+        [System.IO.File]::SetLastWriteTimeUtc($other, [DateTime]::UtcNow.AddDays(-2))
+
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges
+        $run.ExitCode | Should -Be 0
+        [System.IO.File]::Exists($old) | Should -BeFalse
+        [System.IO.File]::Exists($recent) | Should -BeTrue
+        [System.IO.File]::Exists($other) | Should -BeTrue
     }
 }

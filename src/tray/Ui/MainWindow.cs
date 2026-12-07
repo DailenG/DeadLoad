@@ -37,9 +37,64 @@ namespace DeadLoad.Tray.Ui
         {
         }
 
+        /// <summary>
+        /// A bar fixed above the status footer for the page's commit buttons (the Settings page's
+        /// Save and Discard), outside the scrolling view; null for none. Built with the view.
+        /// </summary>
+        public virtual Control BuildActionBar()
+        {
+            return null;
+        }
+
         protected void Render(bool keepScroll)
         {
             Window.RenderPage(this, keepScroll);
+        }
+    }
+
+    /// <summary>
+    /// The page's fixed command bar: a status line at the left, buttons at the right, a 1 px
+    /// border on top. The buttons wrap under the line when the window is narrow.
+    /// </summary>
+    internal sealed class ActionBar : Control
+    {
+        private readonly TextBlock line;
+        private readonly ButtonBar buttons;
+
+        public ActionBar(TextBlock line, ButtonBar buttons)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            this.line = line;
+            this.buttons = buttons;
+            BackColor = ThemeManager.Palette.Card;
+            line.BackColor = BackColor;
+            buttons.BackColor = BackColor;
+            foreach (Control c in buttons.Controls) { c.BackColor = BackColor; }
+            Controls.Add(line);
+            Controls.Add(buttons);
+            AccessibleRole = AccessibleRole.ToolBar;
+            AccessibleName = "Page actions";
+            Height = ThemeManager.S(60);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            int pad = ThemeManager.S(32) - buttons.Bleed;
+            Size size = buttons.GetPreferredSize(new Size(0, 0));
+            int buttonsWidth = Math.Min(size.Width, Math.Max(0, Width - (pad * 2)));
+            buttons.SetBounds(Width - pad - buttonsWidth, (Height - size.Height) / 2, buttonsWidth, size.Height);
+            int textLeft = ThemeManager.S(32);
+            int textWidth = Math.Max(0, buttons.Left - textLeft - ThemeManager.S(16));
+            int textHeight = line.GetPreferredSize(new Size(textWidth, 0)).Height;
+            line.SetBounds(textLeft, (Height - textHeight) / 2, textWidth, textHeight);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            using (var pen = new Pen(ThemeManager.Palette.Border)) { e.Graphics.DrawLine(pen, 0, 0, Width, 0); }
         }
     }
 
@@ -200,6 +255,7 @@ namespace DeadLoad.Tray.Ui
         private TextBlock footerRight;
         private Panel right;
         private Page current;
+        private Control actionBar;
         private int dpi;
         private ThemeMode mode;
         private bool subscribed;
@@ -250,6 +306,9 @@ namespace DeadLoad.Tray.Ui
 
         public Control FooterControl { get { return footer; } }
 
+        /// <summary>The current page's fixed command bar, or null.</summary>
+        public Control ActionBarControl { get { return actionBar; } }
+
         private void BuildChrome(bool initial)
         {
             SuspendLayout();
@@ -260,6 +319,7 @@ namespace DeadLoad.Tray.Ui
                 Controls.Clear();
                 if (rail != null) { rail.Dispose(); }
                 if (right != null) { right.Dispose(); }
+                actionBar = null;
             }
             BackColor = p.Canvas;
             MinimumSize = new Size(ThemeManager.S(760), ThemeManager.S(540));
@@ -343,6 +403,7 @@ namespace DeadLoad.Tray.Ui
             StackPanel view = page.Build();
             Surfaces.Apply(view);
             host.Content = view;
+            SetActionBar(page.BuildActionBar());
             if (keepScroll && scroll > 0)
             {
                 host.AutoScrollPosition = new Point(0, scroll);
@@ -353,6 +414,23 @@ namespace DeadLoad.Tray.Ui
             {
                 page.FocusTarget.Focus();
             }
+        }
+
+        /// <summary>Docks the page's command bar between the scrolling view and the footer.</summary>
+        private void SetActionBar(Control bar)
+        {
+            if (actionBar != null)
+            {
+                right.Controls.Remove(actionBar);
+                actionBar.Dispose();
+                actionBar = null;
+            }
+            if (bar == null) { return; }
+            bar.Dock = DockStyle.Bottom;
+            right.Controls.Add(bar);
+            // Docking runs from the last child to the first: footer, then this bar, then the view.
+            right.Controls.SetChildIndex(bar, 1);
+            actionBar = bar;
         }
 
         /// <summary>Lays the page out again after a row expanded or collapsed.</summary>

@@ -7,7 +7,7 @@ All notable changes to DeadLoad are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-04
+## [0.2.0] - 2026-12-07
 
 The first release. DeadLoad 0.1.0 was never published.
 
@@ -80,6 +80,12 @@ The first release. DeadLoad 0.1.0 was never published.
   every local change: setting, old and new value, and who changed it.
 - Chocolatey `/ReportOnly:0` (or `/ReportOnly:false`) removes the local report-only value, so
   leaving report-only needs no regedit.
+- The DeadLoad window's Settings page is an editor: mode (off, report only, clean up on
+  schedule), schedule, disk pressure, categories and notifications, each with where its value
+  comes from. Saving asks for administrator approval once; values set by Group Policy are shown
+  locked. Turning on an AutoCAD category (MOVEBAK included) or a Review or Restricted one asks you
+  to confirm first, quoting what the category holds.
+- When report-only mode is on, the Settings page says so at the top and shows how to leave it.
 
 ### Changed
 

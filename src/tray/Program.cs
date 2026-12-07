@@ -230,12 +230,19 @@ namespace DeadLoad.Tray
                 var configuration = Ui.ConfigurationSnapshot.Parse(Ui.Samples.Read("configuration.json"));
                 Ui.ConfigurationSetting rejected = configuration.Settings[configuration.Settings.Count - 1];
                 UserActionResult configurationResult = UserActionRunner.Parse("Configuration", Ui.Samples.Read("configuration-result.json"));
-                if (configuration.Settings.Count != 15 || configuration.Settings[0].Section != "General" || !rejected.Ignored ||
+                Ui.EditableSetting floorPercent = configuration.FindEditable(@"Pressure\FloorPercent");
+                Ui.ConfigurationSetting targetGB = configuration.Effective(@"Pressure\TargetGB");
+                if (configuration.Settings.Count != 42 || configuration.Settings[0].Section != "General" || !rejected.Ignored ||
                     rejected.Section != "Pressure" || rejected.Setting != "TargetGB" || !rejected.SourceText.StartsWith("Ignored (Policy", StringComparison.Ordinal) ||
+                    targetGB == null || targetGB.Value != "45" || configuration.Editable.Count != 32 || configuration.Categories.Count != 16 ||
+                    floorPercent == null || floorPercent.Type != "Int" || floorPercent.Max != 90 || configuration.FindEditable(@"Categories\revit.collabcache\Enabled") != null ||
                     !configurationResult.Succeeded || configurationResult.EngineVersion != "0.1.0" || string.IsNullOrEmpty(configurationResult.Path))
                 {
                     return "FAILED configuration samples";
                 }
+
+                string settingsCheck = SettingsEditorCheck(configuration);
+                if (settingsCheck != null) { return settingsCheck; }
 
                 LastRunReport machine = LastRunReport.Parse(Ui.Samples.Read("last-run.json"));
                 if (machine.Categories.Count != 6 || machine.Categories[0].Outcome(false) != "Partly cleaned" || machine.Categories[5].Outcome(false) != "Turned off")
@@ -255,6 +262,50 @@ namespace DeadLoad.Tray
                 return "FAILED window samples: " + ex.Message;
             }
             return "OK";
+        }
+
+        /// <summary>
+        /// The Settings editor's contract (ENGINE-UI-CONTRACT.md section 11): the ApplySettings
+        /// result sample, the -Changes encoding, and the window's mirror of the catalog checks.
+        /// </summary>
+        private static string SettingsEditorCheck(Ui.ConfigurationSnapshot configuration)
+        {
+            var applied = Ui.ApplySettingsResult.Parse(Ui.Samples.Read("apply-settings-result.json"));
+            if (!applied.Is("Partial") || applied.Changes.Count != 4 || !applied.Changes[0].Saved || applied.Changes[3].Saved ||
+                applied.Changes[3].Name != @"Pressure\FloorPercent" || applied.ScheduleOk != true || applied.Account != @"SAMPLE-PC\admin")
+            {
+                return "FAILED ApplySettings result sample";
+            }
+
+            var changes = new List<Ui.SettingChange>
+            {
+                new Ui.SettingChange { Name = @"General\ReportOnly", Value = "0" },
+                new Ui.SettingChange { Name = @"Schedule\MaintenanceTime", Reset = true },
+            };
+            string json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(Ui.SettingsPayload.Encode(changes)));
+            if (json != "[{\"name\":\"General\\\\ReportOnly\",\"value\":\"0\"},{\"name\":\"Schedule\\\\MaintenanceTime\",\"reset\":true}]")
+            {
+                return "FAILED ApplySettings payload: " + json;
+            }
+
+            string normalized;
+            Ui.EditableSetting time = configuration.FindEditable(@"Schedule\MaintenanceTime");
+            Ui.EditableSetting floor = configuration.FindEditable(@"Pressure\FloorPercent");
+            Ui.EditableSetting days = configuration.FindEditable(@"Schedule\MaintenanceDays");
+            Ui.EditableSetting folders = configuration.FindEditable(@"Categories\autocad.movebak\Folders");
+            if (Ui.SettingRules.Check(time, "3:05", out normalized) != null || normalized != "03:05" ||
+                Ui.SettingRules.Check(time, "25:00", out normalized) == null ||
+                Ui.SettingRules.Check(floor, "90", out normalized) != null || Ui.SettingRules.Check(floor, "91", out normalized) == null ||
+                Ui.SettingRules.Check(floor, "-1", out normalized) == null ||
+                Ui.SettingRules.Check(days, "thursday,Monday", out normalized) != null || normalized != "Monday,Thursday" ||
+                Ui.SettingRules.Check(days, string.Empty, out normalized) == null ||
+                Ui.SettingRules.Check(folders, @"{UserProfile}\CAD Backups;D:\CAD\Backups", out normalized) != null ||
+                Ui.SettingRules.Check(folders, @"\\server\share", out normalized) == null ||
+                Ui.SettingRules.Check(folders, @"D:\CAD\..\Windows", out normalized) == null)
+            {
+                return "FAILED settings checks";
+            }
+            return null;
         }
 
         private static void AddSetting(List<string> lines, TraySettings settings, string name, object value)

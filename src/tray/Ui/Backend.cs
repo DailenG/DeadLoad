@@ -32,6 +32,12 @@ namespace DeadLoad.Tray.Ui
 
         Task<UserActionResult> ConfigurationAsync();
 
+        /// <summary>
+        /// The Settings page's Save: one elevated ApplySettings run (an approval prompt owned by
+        /// the window). Never throws; Canceled when the prompt was canceled.
+        /// </summary>
+        Task<ApplySettingsResult> ApplySettingsAsync(IList<SettingChange> changes, IntPtr owner);
+
         AnalysisDocument LoadAnalysis(string path);
 
         CleanupReport LoadCleanup(string path);
@@ -115,6 +121,11 @@ namespace DeadLoad.Tray.Ui
         public Task<UserActionResult> ConfigurationAsync()
         {
             return UserActionRunner.RunAsync("Configuration", null, CancellationToken.None);
+        }
+
+        public Task<ApplySettingsResult> ApplySettingsAsync(IList<SettingChange> changes, IntPtr owner)
+        {
+            return SettingsSaver.ApplyAsync(changes, owner);
         }
 
         public AnalysisDocument LoadAnalysis(string path)

@@ -37,9 +37,8 @@ and gives each user a tray app for self-service.
 **Status: 0.2.0, a preview.** The engine, Group Policy templates, scheduler, tray app, signed
 setup EXE and Chocolatey package are built and tested (Pester on Windows PowerShell 5.1 and
 PowerShell 7; install, upgrade and uninstall in Windows Sandbox); defaults come from measurements
-on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). Settings change by Group
-Policy or by command; changing them in the DeadLoad window comes in **0.3.0**. Plan and progress:
-[ROADMAP.md](ROADMAP.md).
+on seven workstations ([docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)). Settings change in the
+DeadLoad window, by command or by Group Policy. Plan and progress: [ROADMAP.md](ROADMAP.md).
 
 ## Features
 
@@ -124,11 +123,15 @@ codes, package parameters, upgrade, uninstall and monitoring:
 [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
 [docs/RELEASING.md](docs/RELEASING.md).
 
-To leave report-only later, run `Set-DeadLoadSetting -Name General\ReportOnly -Value 0` in an
-elevated PowerShell (or run the setup again with `-ReportOnly 0`). Other settings, the schedule
-and categories change the same way without Group Policy: `Set-DeadLoadSetting`,
-`Enable-DeadLoadCategory`, `Get-DeadLoadCategory` ([docs/OPERATIONS.md](docs/OPERATIONS.md)
-section 11). Group Policy, where used, always wins.
+To leave report-only later, open DeadLoad from the tray, go to Settings, choose "Clean up on
+schedule" under Mode and select Save Changes (one administrator approval). The same page changes
+the schedule, the disk pressure limits, notifications and which categories run, including AutoCAD
+MOVEBAK backups: turn on "AutoCAD backup files (MOVEBAK folder)", confirm, and optionally list
+extra backup folders (each user's own MOVEBAK folder is found from their AutoCAD settings). From
+PowerShell: `Set-DeadLoadSetting -Name General\ReportOnly -Value 0` in an elevated session (or run
+the setup again with `-ReportOnly 0`); `Set-DeadLoadSetting`, `Enable-DeadLoadCategory` and
+`Get-DeadLoadCategory` cover every setting ([docs/OPERATIONS.md](docs/OPERATIONS.md) section 11).
+Group Policy, where used, always wins.
 
 The Group Policy templates (ADMX and ADML) are also a separate download for a central store:
 `DeadLoad-PolicyTemplates-<version>.zip` from the latest release on the

@@ -448,7 +448,7 @@ namespace DeadLoad.Tray.Ui
             Views.Header(root, HeaderTitle, HeaderSubtitle);
             if (analysis.ReportOnly)
             {
-                root.Controls.Add(new Notice(Tone.Info, "Report-only mode is on.", "Your administrator has set DeadLoad to report only, so nothing can be removed from here. The list shows what a cleanup would find."));
+                root.Controls.Add(new Notice(Tone.Info, "Report-only mode is on.", "DeadLoad is set to report only on this computer, so nothing can be removed from here. The list shows what a cleanup would find. The mode is on the Settings page."));
             }
             if (string.Equals(analysis.Result, "Partial", StringComparison.OrdinalIgnoreCase))
             {
@@ -606,7 +606,7 @@ namespace DeadLoad.Tray.Ui
             bool reportOnly = string.Equals(report.Result, "ReportOnly", StringComparison.OrdinalIgnoreCase);
             if (reportOnly)
             {
-                Views.Header(root, "Nothing was removed.", "Report-only mode is on by policy, so the cleanup only reported what it would remove.");
+                Views.Header(root, "Nothing was removed.", "Report-only mode is on, so the cleanup only reported what it would remove. The mode is on the Settings page.");
             }
             else
             {

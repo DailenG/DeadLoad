@@ -52,6 +52,7 @@ namespace DeadLoad.Tray.Ui
         public Task<UserActionResult> AnalyzeAsync(CancellationToken token) { throw Refuse(); }
         public Task<UserActionResult> CleanAsync(IList<string> categories, string analysisId) { throw Refuse(); }
         public Task<UserActionResult> ConfigurationAsync() { throw Refuse(); }
+        public Task<ApplySettingsResult> ApplySettingsAsync(IList<SettingChange> changes, IntPtr owner) { throw Refuse(); }
         public AnalysisDocument LoadAnalysis(string path) { throw Refuse(); }
         public CleanupReport LoadCleanup(string path) { throw Refuse(); }
         public ConfigurationSnapshot LoadConfiguration(string path) { throw Refuse(); }
@@ -138,6 +139,13 @@ namespace DeadLoad.Tray.Ui
             // The high contrast path (system colors, standard buttons). With high contrast off the
             // system colors are the ordinary ones, so this shows the layout, not a contrast theme.
             RenderSet(backend, ThemeMode.HighContrast, 1f, outDir, written, true);
+            // The Settings editor's states (docs/design/UI-NOTES.md UI-31 to UI-36) in their own folder.
+            string settingsDir = Path.Combine(outDir, "settings");
+            Directory.CreateDirectory(settingsDir);
+            foreach (ThemeMode mode in new[] { ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast })
+            {
+                RenderSettingsSet(backend, mode, settingsDir, written);
+            }
             File.WriteAllLines(Path.Combine(outDir, "index.txt"), written.ToArray());
             return 0;
         }
@@ -179,7 +187,8 @@ namespace DeadLoad.Tray.Ui
                 page.ShowResults(analysis, TimeSpan.FromSeconds(3));
                 page.ShowReview();
                 Save(window, outDir, "07-cleanup-review" + suffix, written);
-                SaveDialog(outDir, "08-confirm-dialog" + suffix, written);
+                // Totals of the sample's preselected rows: user.temp (3 files) and autodesk.cer (one folder, 2 files).
+                SaveDialog(new ConfirmCleanDialog(5, 2, 6299648), outDir, "08-confirm-dialog" + suffix, written);
                 page.ShowPhase(CleanupPhase.Cleaning);
                 Save(window, outDir, "09-cleanup-cleaning" + suffix, written);
                 page.ShowComplete(cleanup);
@@ -218,6 +227,71 @@ namespace DeadLoad.Tray.Ui
                     window.ClientSize = new Size(ThemeManager.S(760), ThemeManager.S(Height96));
                     Pump();
                     Save(window, outDir, "17-cleanup-results-narrow" + suffix, written);
+                }
+                window.Close();
+            }
+        }
+
+        /// <summary>
+        /// The Settings editor from the sample configuration (report-only on, the maintenance time
+        /// and pressure floor set by policy): as read, edited with invalid values, the MOVEBAK
+        /// confirmation, a partly refused Save, a canceled approval, and the full table.
+        /// </summary>
+        private static void RenderSettingsSet(SampleBackend backend, ThemeMode mode, string outDir, List<string> written)
+        {
+            ThemeManager.ForcedMode = mode;
+            ThemeManager.RenderScale = 1f;
+            string suffix = "-" + mode.ToString().ToLowerInvariant();
+            ConfigurationSnapshot configuration = ConfigurationSnapshot.Parse(Samples.Read("configuration.json"));
+            using (var window = new MainWindow(backend, 96))
+            {
+                window.StartPosition = FormStartPosition.Manual;
+                window.Location = new Point(-30000, -30000);
+                window.ShowInTaskbar = false;
+                window.ClientSize = new Size(ThemeManager.S(Width96), ThemeManager.S(Height96));
+                window.Show();
+                Pump();
+                SettingsPage page = window.SettingsView;
+                page.SetSnapshot(configuration);
+                window.ShowPage(PageId.Settings);
+                Save(window, outDir, "settings-01-editor" + suffix, written);
+
+                // "Clean up on schedule", two days, and three values the page refuses to send.
+                page.SetEdit(@"General\ReportOnly", "0");
+                page.SetEdit(@"Schedule\MaintenanceDays", "Monday,Thursday");
+                page.SetEdit(@"Schedule\PressureCheckTime", "25:00");
+                page.SetEdit(@"Pressure\FloorPercent", "95");
+                page.SetEdit(@"Categories\autocad.movebak\Folders", @"\\server\backups");
+                page.Rebuild();
+                Save(window, outDir, "settings-02-edited-invalid" + suffix, written);
+
+                CategoryInfo movebak = configuration.Categories.Find(c => c.Id == "autocad.movebak");
+                SaveDialog(SettingsPage.CreateCategoryConfirm(movebak), outDir, "settings-03-movebak-confirm" + suffix, written);
+
+                // The edits the sample result answers: three saved, the floor percent refused.
+                page.DiscardEdits();
+                page.SetEdit(@"General\ReportOnly", "0");
+                page.SetEdit(@"Schedule\PressureCheckTime", "13:15");
+                page.SetEdit(@"Categories\autocad.movebak\Enabled", "1");
+                page.SetEdit(@"Pressure\FloorPercent", "12");
+                page.ShowSaveResult(ApplySettingsResult.Parse(Samples.Read("apply-settings-result.json")));
+                Save(window, outDir, "settings-04-saved-partial" + suffix, written);
+
+                page.DiscardEdits();
+                page.SetEdit(@"Tray\NotifyOnCompletion", "1");
+                page.ShowSaveResult(ApplySettingsResult.Canceled());
+                Save(window, outDir, "settings-05-not-saved-canceled" + suffix, written);
+
+                if (mode == ThemeMode.Light)
+                {
+                    page.DiscardEdits();
+                    page.SetShowAll(true);
+                    page.Rebuild();
+                    Save(window, outDir, "settings-06-all-settings" + suffix, written);
+                    page.SetShowAll(false);
+                    window.ClientSize = new Size(ThemeManager.S(760), ThemeManager.S(Height96));
+                    page.Rebuild();
+                    Save(window, outDir, "settings-07-narrow" + suffix, written);
                 }
                 window.Close();
             }
@@ -268,9 +342,11 @@ namespace DeadLoad.Tray.Ui
             Control rail = window.ClientParts[0];
             Control page = window.PageView;
             Control footer = window.FooterControl;
+            Control bar = window.ActionBarControl;
+            int barHeight = bar == null ? 0 : bar.Height;
             int viewport = window.ClientSize.Height;
-            int content = Math.Max(page.Height, viewport - footer.Height);
-            int height = content + footer.Height;
+            int content = Math.Max(page.Height, viewport - footer.Height - barHeight);
+            int height = content + barHeight + footer.Height;
             int width = window.ClientSize.Width;
             using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
             {
@@ -284,6 +360,7 @@ namespace DeadLoad.Tray.Ui
                 }
                 rail.DrawToBitmap(bitmap, new Rectangle(0, 0, rail.Width, rail.Height));
                 page.DrawToBitmap(bitmap, new Rectangle(rail.Width, 0, page.Width, page.Height));
+                if (bar != null) { bar.DrawToBitmap(bitmap, new Rectangle(rail.Width, height - footer.Height - barHeight, bar.Width, barHeight)); }
                 footer.DrawToBitmap(bitmap, new Rectangle(rail.Width, height - footer.Height, footer.Width, footer.Height));
                 string path = Path.Combine(outDir, name + ".png");
                 bitmap.Save(path, ImageFormat.Png);
@@ -296,10 +373,9 @@ namespace DeadLoad.Tray.Ui
             }
         }
 
-        private static void SaveDialog(string outDir, string name, List<string> written)
+        private static void SaveDialog(Form dialog, string outDir, string name, List<string> written)
         {
-            // Totals of the sample's preselected rows: user.temp (3 files) and autodesk.cer (one folder, 2 files).
-            using (var dialog = new ConfirmCleanDialog(5, 2, 6299648))
+            using (dialog)
             {
                 dialog.StartPosition = FormStartPosition.Manual;
                 dialog.Location = new Point(-30000, -30000);

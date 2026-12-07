@@ -105,6 +105,19 @@ catch
     Add-Check -Check 'standard user cannot write to ProgramData\DeadLoad' -Pass $false -Actual ('unexpected: {0}' -f $_.Exception.Message)
 }
 
+Invoke-Safely -Check 'ApplySettings without elevation' -Body {
+    # The window's Save elevates; started without elevation the action must change nothing.
+    $before = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Tray' -ErrorAction SilentlyContinue).NotifyOnCompletion
+    $json = '[{"name":"Tray\\NotifyOnCompletion","value":"1"},{"name":"General\\ReportOnly","value":"0"}]'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+    $file = Join-Path $env:TEMP 'deadload-apply-standard-user.json'
+    $stdout = & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $userAction -Action ApplySettings -Changes $encoded -OutputPath $file
+    $exit = $LASTEXITCODE
+    $result = ($stdout | Where-Object { $_ -like '{*' } | Select-Object -Last 1) | ConvertFrom-Json
+    $after = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Tray' -ErrorAction SilentlyContinue).NotifyOnCompletion
+    Add-Check -Check 'standard user cannot change settings with ApplySettings (exit 1, nothing written)' -Pass ($exit -eq 1 -and $result.Result -eq 'Failed' -and $result.Message -match 'administrator' -and $before -eq $after) -Actual ('exit {0}; {1}; NotifyOnCompletion before {2}, after {3}' -f $exit, $result.Message, $before, $after)
+}
+
 Invoke-Safely -Check 'tray self-test' -Body {
     $exe = Join-Path $InstallPath 'tray\DeadLoadTray.exe'
     $log = Join-Path (Split-Path -Parent $OutFile) 'tray-self-test.txt'

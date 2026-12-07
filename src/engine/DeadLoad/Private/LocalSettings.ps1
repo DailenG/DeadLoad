@@ -277,6 +277,13 @@ function Sync-DLScheduleAfterChange
     # of the next run (D15's re-apply stays as drift repair).
     param ()
 
+    # A DeadLoad window batch (Invoke-DLWindowSettingChange) re-applies once, after its last change.
+    if ($script:DLDeferScheduleSync)
+    {
+        $script:DLScheduleSyncPending = $true
+        return
+    }
+
     if (-not (Test-DLScheduleInstalled))
     {
         Write-Information 'No DeadLoad scheduled tasks on this machine; the setting is saved and the tasks pick it up when DeadLoad is installed.'

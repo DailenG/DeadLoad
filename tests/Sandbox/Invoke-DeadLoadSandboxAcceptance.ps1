@@ -394,6 +394,97 @@ Invoke-Step -Step 'Parameters' -Body {
     Copy-Item -Path (Join-Path $dataDir 'logs\*') -Destination $records -ErrorAction SilentlyContinue
 }
 
+Invoke-Step -Step 'WindowSettings' -Body {
+    # The DeadLoad window's Save (ENGINE-UI-CONTRACT.md section 11) as its elevated side runs:
+    # this account is an administrator, so the action runs straight from this elevated shell
+    # with the command line the tray builds. One request mixes valid changes with one outside
+    # the window's list, one Group Policy sets, and one invalid value.
+    $userAction = Join-Path $installDir 'engine\Invoke-DeadLoadUserAction.ps1'
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $resultFolder = Join-Path $dataDir 'settings'
+    $policyKey = 'HKLM:\SOFTWARE\Policies\DeadLoad\Pressure'
+    $invokeApply = {
+        param ([object[]]$Changes)
+        $json = ConvertTo-Json -InputObject $Changes -Compress
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+        $file = Join-Path $resultFolder ('apply-{0}.json' -f [guid]::NewGuid().ToString('N'))
+        $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Action ApplySettings -Changes {1} -OutputPath "{2}"' -f $userAction, $encoded, $file
+        $process = Start-Process -FilePath $powershell -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+        $document = $null
+        if (Test-Path -LiteralPath $file) { $document = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json }
+        return [pscustomobject]@{ Exit = $process.ExitCode; Document = $document; File = $file }
+    }
+    $rowOf = { param($Document, [string]$Name) @($Document.changes | Where-Object { $_.name -eq $Name })[0] }
+
+    New-Item -Path $policyKey -Force | Out-Null
+    New-ItemProperty -LiteralPath $policyKey -Name 'FloorGB' -Value 50 -PropertyType DWord -Force | Out-Null
+    try
+    {
+        $since = Get-Date
+        $run = & $invokeApply @(
+            @{ name = 'General\ReportOnly'; value = '0' }
+            @{ name = 'Schedule\MaintenanceTime'; value = '04:30' }
+            @{ name = 'Schedule\MaintenanceDays'; value = 'Monday,Thursday' }
+            @{ name = 'Categories\autocad.movebak\Enabled'; value = '1' }
+            @{ name = 'Categories\autocad.movebak\Folders'; value = '{UserProfile}\CAD Backups' }
+            @{ name = 'Categories\revit.collabcache\Enabled'; value = '1' }
+            @{ name = 'General\MaxItemsPerRun'; value = '5' }
+            @{ name = 'Pressure\FloorGB'; value = '40' }
+            @{ name = 'Schedule\PressureCheckTime'; value = '25:00' }
+        )
+        $doc = $run.Document
+        Add-Check -Step 'WindowSettings' -Check 'ApplySettings with rejected changes exits 2 (Partial) and writes its result file' -Pass ($run.Exit -eq 2 -and $null -ne $doc -and $doc.result -eq 'Partial' -and $doc.appliedCount -eq 5 -and $doc.rejectedCount -eq 4) -Actual ('exit {0}; {1}' -f $run.Exit, $(if ($doc) { '{0}: {1}' -f $doc.result, $doc.message } else { 'no result file' }))
+        $applied = @($doc.changes | Where-Object { $_.status -eq 'Applied' } | ForEach-Object { $_.name }) -join ','
+        Add-Check -Step 'WindowSettings' -Check 'the five valid changes applied' -Pass ($applied -eq 'General\ReportOnly,Schedule\MaintenanceTime,Schedule\MaintenanceDays,Categories\autocad.movebak\Enabled,Categories\autocad.movebak\Folders') -Actual $applied
+        $collab = & $rowOf $doc 'Categories\revit.collabcache\Enabled'
+        $maxItems = & $rowOf $doc 'General\MaxItemsPerRun'
+        Add-Check -Step 'WindowSettings' -Check 'settings outside the window list rejected (revit.collabcache, MaxItemsPerRun)' -Pass ($collab.status -eq 'Rejected' -and $collab.error -match 'Group Policy or Set-DeadLoadSetting' -and $maxItems.status -eq 'Rejected') -Actual ('{0}; {1}' -f $collab.error, $maxItems.error)
+        $floor = & $rowOf $doc 'Pressure\FloorGB'
+        Add-Check -Step 'WindowSettings' -Check 'a setting Group Policy sets rejected' -Pass ($floor.status -eq 'Rejected' -and $floor.error -match 'Set by Group Policy' -and $floor.effectiveSource -eq 'Policy') -Actual $floor.error
+        $invalid = & $rowOf $doc 'Schedule\PressureCheckTime'
+        Add-Check -Step 'WindowSettings' -Check 'an invalid value rejected' -Pass ($invalid.status -eq 'Rejected' -and $invalid.error -match 'HH:mm') -Actual $invalid.error
+
+        $local = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue
+        $schedule = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Schedule' -ErrorAction SilentlyContinue
+        $movebak = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Categories\autocad.movebak' -ErrorAction SilentlyContinue
+        $collabKey = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Categories\revit.collabcache' -ErrorAction SilentlyContinue
+        $pressure = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Pressure' -ErrorAction SilentlyContinue
+        $written = $local.ReportOnly -eq 0 -and $schedule.MaintenanceTime -eq '04:30' -and $schedule.MaintenanceDays -eq 'Monday,Thursday' -and $movebak.Enabled -eq 1 -and $movebak.Folders -eq '{UserProfile}\CAD Backups'
+        $notWritten = ($null -eq $collabKey -or $null -eq $collabKey.PSObject.Properties['Enabled']) -and ($null -eq $local.PSObject.Properties['MaxItemsPerRun']) -and ($null -eq $pressure -or $null -eq $pressure.PSObject.Properties['FloorGB']) -and ($null -eq $schedule.PSObject.Properties['PressureCheckTime'])
+        Add-Check -Step 'WindowSettings' -Check 'registry: valid values written to HKLM\SOFTWARE\DeadLoad, rejected ones not' -Pass ($written -and $notWritten) -Actual ('ReportOnly {0}; MaintenanceTime {1}; Days {2}; movebak {3} "{4}"; rejected absent {5}' -f $local.ReportOnly, $schedule.MaintenanceTime, $schedule.MaintenanceDays, $movebak.Enabled, $movebak.Folders, $notWritten)
+
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'DeadLoad'; Id = 1004; StartTime = $since.AddSeconds(-2) } -ErrorAction SilentlyContinue)
+        Add-Check -Step 'WindowSettings' -Check 'event 1004 once per applied change' -Pass ($events.Count -eq 5) -Actual ('{0} event(s)' -f $events.Count)
+
+        $trigger = @((Get-ScheduledTask -TaskPath '\DeadLoad\' -TaskName 'Maintenance').Triggers)[0]
+        Add-Check -Step 'WindowSettings' -Check 'Maintenance task trigger moved to 04:30 Monday and Thursday at once' -Pass ([string]$trigger.StartBoundary -match 'T04:30' -and [int]$trigger.DaysOfWeek -eq 18 -and $doc.schedule.ok -eq $true) -Actual ('StartBoundary {0}; DaysOfWeek {1}; {2}' -f $trigger.StartBoundary, $trigger.DaysOfWeek, $doc.schedule.message)
+
+        $users = @((Get-Acl -LiteralPath $run.File).Access | Where-Object { $_.IdentityReference.Value -match 'Users$' -and $_.AccessControlType -eq 'Allow' })
+        $usersWrite = @($users | Where-Object { ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Delete, ChangePermissions, TakeOwnership') -ne 0 }).Count
+        Add-Check -Step 'WindowSettings' -Check 'result file readable by Users, not writable' -Pass ($users.Count -gt 0 -and $usersWrite -eq 0) -Actual (($users | ForEach-Object { '{0}: {1}' -f $_.IdentityReference, $_.FileSystemRights }) -join '; ')
+
+        # Resets put the machine back as the Parameters step left it (report-only, shipped
+        # schedule, MOVEBAK off) for the steps that follow, and prove the reset path.
+        $reset = & $invokeApply @(
+            @{ name = 'General\ReportOnly'; value = '1' }
+            @{ name = 'Schedule\MaintenanceTime'; reset = $true }
+            @{ name = 'Schedule\MaintenanceDays'; reset = $true }
+            @{ name = 'Categories\autocad.movebak\Enabled'; reset = $true }
+            @{ name = 'Categories\autocad.movebak\Folders'; reset = $true }
+        )
+        $schedule = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Schedule' -ErrorAction SilentlyContinue
+        $movebak = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad\Categories\autocad.movebak' -ErrorAction SilentlyContinue
+        $trigger = @((Get-ScheduledTask -TaskPath '\DeadLoad\' -TaskName 'Maintenance').Triggers)[0]
+        $removed = ($null -eq $schedule -or ($null -eq $schedule.PSObject.Properties['MaintenanceTime'] -and $null -eq $schedule.PSObject.Properties['MaintenanceDays'])) -and ($null -eq $movebak -or $null -eq $movebak.PSObject.Properties['Enabled'])
+        Add-Check -Step 'WindowSettings' -Check 'resets remove the local values and the task returns to the default Sunday 03:00' -Pass ($reset.Exit -eq 0 -and $reset.Document.result -eq 'Success' -and $removed -and [string]$trigger.StartBoundary -match 'T03:00' -and [int]$trigger.DaysOfWeek -eq 1 -and (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad').ReportOnly -eq 1) -Actual ('exit {0}; {1}; StartBoundary {2}; DaysOfWeek {3}' -f $reset.Exit, $reset.Document.message, $trigger.StartBoundary, $trigger.DaysOfWeek)
+        Copy-Item -LiteralPath $run.File, $reset.File -Destination $OutputPath -ErrorAction SilentlyContinue
+    }
+    finally
+    {
+        Remove-Item -LiteralPath $policyKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-Step -Step 'Uninstall' -Body {
     New-Item -Path 'HKLM:\SOFTWARE\Policies\DeadLoad' -Force | Out-Null
     New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad' -Name 'SandboxMarker' -Value 1 -PropertyType DWord -Force | Out-Null

@@ -17,11 +17,14 @@ draws, the known limits and the QA checklist with its results.
 | `src/tray/Ui/CategoryRow.cs`, `ItemTable.cs`, `NavRail.cs` | The category row with its expander, the sortable item table, the left navigation. |
 | `src/tray/Ui/MainWindow.cs` | The window shell, the page base class, the shared view helpers. |
 | `src/tray/Ui/CleanupPage.cs` | Analyze, Review, Clean and "This computer". |
-| `src/tray/Ui/InfoPages.cs` | Details, History, Settings, About. |
-| `src/tray/Ui/ConfirmCleanDialog.cs` | The confirmation before a cleanup. |
-| `src/tray/Ui/Models.cs`, `Backend.cs` | Readers of `analysis.json`, `last-cleanup.json`, `configuration.json` and the run history; the live backend (user actions, reports, the on-demand task). |
+| `src/tray/Ui/InfoPages.cs` | Details, History, About. |
+| `src/tray/Ui/SettingsPage.cs` | Settings: the editor (five cards), the save flow, the full configuration table (UI-31 to UI-37). |
+| `src/tray/Ui/Inputs.cs` | The editor's inputs: `ToggleRow` (switch), `ChoiceRow` (radio), `InputBox` (text, number, time), `DayPicker`, `FieldHeader`, `InlineMessage`, `FieldPanel`, `PairPanel`, the source and unsaved pills. |
+| `src/tray/Ui/ConfirmDialog.cs`, `ConfirmCleanDialog.cs` | The confirmation dialog, and the one before a cleanup built on it. |
+| `src/tray/Ui/Models.cs`, `SettingsModel.cs`, `Backend.cs` | Readers of `analysis.json`, `last-cleanup.json`, `configuration.json`, the ApplySettings result and the run history; the window's mirror of the catalog checks; the live backend (user actions, reports, the on-demand task, the elevated Save). |
+| `src/tray/SettingsSaver.cs` | The only elevation in the tray: `ShellExecuteEx` "runas" of `-Action ApplySettings` (contract section 11). |
 | `src/tray/Ui/RenderHarness.cs`, `src/tray/Samples/*.json` | The hidden `--render-samples <outdir>` switch, its sample backend, the embedded samples. |
-| `src/engine/Invoke-DeadLoadUserAction.ps1` | New `-Action Configuration` (contract section 10). |
+| `src/engine/Invoke-DeadLoadUserAction.ps1` | `-Action Configuration` (contract section 10) and `-Action ApplySettings` (section 11); the window's list of changeable settings is `src/engine/DeadLoad/Private/WindowSettings.ps1`. |
 
 `ReportForm.cs` is gone: "View last report" opens the window's Details page.
 
@@ -128,6 +131,48 @@ window implementation choices, not entries in the ARCHITECTURE decision register
 - **UI-30. Motion.** The only animation is the indeterminate progress segment (a 33 ms timer). With
   Windows animations off (`SystemInformation.UIEffectsEnabled` false) it is a row of static marks
   instead, never a partial fill that would read as a percentage. No transitions.
+- **UI-31. Settings is an editor (supersedes the read-only part of UI-26).** Five cards hold the
+  settings a standalone user needs without PowerShell (ARCHITECTURE D28): Mode, Schedule, Disk
+  pressure, Categories, Notifications; the full effective configuration stays below as a table
+  behind "Show All Settings". Every field shows its value in effect and a source pill (Group Policy,
+  Local, Default; a lock glyph for policy) and, once edited, an "Unsaved" pill. A field whose source
+  is `Policy` or `UserPolicy`, or that the engine does not list in `editable`, is drawn locked with
+  the reason ("Set by Group Policy. Change it in the policy." or "Change with Group Policy or
+  Set-DeadLoadSetting.") and is never sent. The window's list of fields, types and ranges comes
+  from `configuration.json` (`editable`), so it cannot drift from the engine's catalog.
+- **UI-32. Mode.** `General\Enabled` and `General\ReportOnly` are one choice: Off, Report only
+  (measure and report, delete nothing), Clean up on schedule. An option that would need a value
+  policy sets otherwise is unavailable, with the reason. Off keeps the report-only value in effect.
+  When report-only is on (or DeadLoad is off) a notice at the top of the page says so and points
+  to the Mode card; the Cleanup page's report-only notice now names the Settings page.
+- **UI-33. Inputs.** Custom-drawn like the rest, tokens only, high contrast through the palette:
+  the switch (thumb right when on: position, not color alone), radio rows (one tab stop, arrow keys
+  move and select, unavailable options skipped), a borderless `TextBox` inside a drawn frame (unit at
+  the right, danger border doubled when invalid, read-only and still focusable when locked), and day
+  chips (filled with a check mark when chosen). Each reserves its focus ring's room and reaches out
+  by it (`IBleed`), so bodies line up with the card text. Every one has a role, name, value or
+  state, and a description with the help text, source, unsaved state and lock reason.
+- **UI-34. Validation.** Values are checked as typed against the catalog's type and range
+  (`editable`) and the Folders shape rules; a message appears under the field and Save stays off
+  until every value is valid. Times accept `H:mm` and are sent as `HH:mm`; days are sent in week
+  order. The elevated side checks everything again: nothing the window sends is trusted.
+- **UI-35. Confirmation.** Turning on any `autocad.*` category, or any Review or Restricted one,
+  opens a confirmation that quotes the category's own description, says what the scheduled
+  maintenance will then do, and (MOVEBAK) where its folders come from; Cancel has the focus and
+  leaves the switch off. `revit.collabcache` and `revit.oldversions` are read-only here. The MOVEBAK
+  row carries its optional Folders field and "Use each user's MOVEBAK folder" switch, explaining
+  that each user's own MOVEBAK folder is found from their AutoCAD settings.
+- **UI-36. One Save.** Save Changes and Discard sit in a bar fixed above the status footer (the page
+  scrolls; the bar does not). Save sends only the changed, unlocked fields in one elevated run
+  (contract section 11): one approval prompt, owned by the window, whoever approves (the signed-in
+  administrator, or another administrator's credentials). The page waits with a progress line and
+  does not take input; then one notice lists what was saved (and as which account) and every change
+  that was not, with its reason, which also appears under the field; unsaved edits stay, saved ones
+  clear, and the configuration is read again. A canceled prompt is "Not saved" with every edit kept.
+  Closing the window while it saves only hides it (UI-11).
+- **UI-37. Sample mode.** In the render harness Save never elevates ("Sample data: nothing is
+  saved."); the harness shows the edited, invalid, confirmation, saved and canceled states from
+  `configuration.json` and `apply-settings-result.json` (both marked as samples).
 
 ## 3. Contrast
 
@@ -199,6 +244,34 @@ large-text allowance is used); focus rings, outlines, checkboxes and the capacit
 | Dark | Capacity used (blue) on track | `#60A5FA` | `#334155` | 4.07 | 3.0 | yes |
 | Dark | Table header text on raised | `#CBD5E1` | `#263449` | 8.47 | 4.5 | yes |
 | Dark | Row text on selected row | `#F1F5F9` | `#2D4465` | 9.02 | 4.5 | yes |
+| Light | Inline error text on card | `#9D1818` | `#FFFFFF` | 8.15 | 4.5 | yes |
+| Light | Source pill text on neutral tint | `#3C4859` | `#F0F1F3` | 8.21 | 4.5 | yes |
+| Light | Input text on input fill | `#0F172A` | `#FFFFFF` | 17.85 | 4.5 | yes |
+| Light | Input unit text on input fill | `#475569` | `#FFFFFF` | 7.58 | 4.5 | yes |
+| Light | Input outline on card | `#838C98` | `#FFFFFF` | 3.40 | 3.0 | yes |
+| Light | Invalid input outline on card | `#B91C1C` | `#FFFFFF` | 6.47 | 3.0 | yes |
+| Light | Locked input text on disabled fill | `#475569` | `#E5E7EB` | 6.12 | 4.5 | yes |
+| Light | Switch off: outline on card | `#64748B` | `#FFFFFF` | 4.76 | 3.0 | yes |
+| Light | Switch off: thumb on card | `#475569` | `#FFFFFF` | 7.58 | 3.0 | yes |
+| Light | Switch on: track on card | `#0078D4` | `#FFFFFF` | 4.53 | 3.0 | yes |
+| Light | Switch on: thumb on track | `#FFFFFF` | `#0078D4` | 4.53 | 3.0 | yes |
+| Light | Chosen day text on blue | `#FFFFFF` | `#0078D4` | 4.53 | 4.5 | yes |
+| Light | Radio ring (chosen) on card | `#0078D4` | `#FFFFFF` | 4.53 | 3.0 | yes |
+| Light | Quote bar on card | `#838C98` | `#FFFFFF` | 3.40 | 3.0 | yes |
+| Dark | Inline error text on card | `#F98686` | `#1E293B` | 6.12 | 4.5 | yes |
+| Dark | Source pill text on neutral tint | `#D3DBE6` | `#2F3A4C` | 8.22 | 4.5 | yes |
+| Dark | Input text on input fill | `#F1F5F9` | `#263449` | 11.48 | 4.5 | yes |
+| Dark | Input unit text on input fill | `#CBD5E1` | `#263449` | 8.47 | 4.5 | yes |
+| Dark | Input outline on card | `#758293` | `#1E293B` | 3.74 | 3.0 | yes |
+| Dark | Invalid input outline on card | `#F87171` | `#1E293B` | 5.29 | 3.0 | yes |
+| Dark | Locked input text on disabled fill | `#CBD5E1` | `#334155` | 6.97 | 4.5 | yes |
+| Dark | Switch off: outline on card | `#94A3B8` | `#1E293B` | 5.71 | 3.0 | yes |
+| Dark | Switch off: thumb on card | `#CBD5E1` | `#1E293B` | 9.85 | 3.0 | yes |
+| Dark | Switch on: track on card | `#60A5FA` | `#1E293B` | 5.75 | 3.0 | yes |
+| Dark | Switch on: thumb on track | `#0F172A` | `#60A5FA` | 7.02 | 3.0 | yes |
+| Dark | Chosen day text on blue | `#0F172A` | `#60A5FA` | 7.02 | 4.5 | yes |
+| Dark | Radio ring (chosen) on card | `#60A5FA` | `#1E293B` | 5.75 | 3.0 | yes |
+| Dark | Quote bar on card | `#758293` | `#1E293B` | 3.74 | 3.0 | yes |
 
 Before the fix in UI-29 five pairings failed: the light Routine (4.27), Review (4.25) and
 Estimated (3.86) badges, and the dark Restricted (4.18) and Estimated (4.33) badges; the secondary
@@ -215,8 +288,11 @@ and dark at 100 and 150 percent, plus the high contrast code path at 100 percent
 bars). Its backend throws on any attempt to run a user action, read a real file or start the task.
 The clock is fixed (2026-11-04 17:00 UTC) and motion is off, so renders repeat exactly. Two sample
 variants are made in code and named as such: "partial, guarded" (result `Partial` and a guarded
-message on Temporary files) and "empty" (no items). The last renders are in `out/ui-render/` (81
-PNGs; `out/` is not committed).
+message on Temporary files) and "empty" (no items). The Settings editor's states go to
+`<outdir>\settings\` (light, dark and the high contrast path): as read (report-only notice, the
+maintenance time, pressure floor and installation files set by policy), edited with invalid values,
+the MOVEBAK confirmation, a partly refused Save, a canceled approval, the full table, and the
+760 px window. The renders are in `out/ui-render/` (`out/` is not committed).
 
 ## 5. Known limits
 
@@ -244,6 +320,11 @@ PNGs; `out/` is not committed).
 - **Screen readers** get names, roles, states and descriptions (rows are check buttons with value
   and expanded state, the rail is a page tab list); not yet tried with Narrator.
 - **Link inset:** the About page link sits 4 px right of the text column (LinkLabel's own padding).
+- **Settings Save** is proven end to end by the sandbox acceptance's elevated run of the same
+  command line the tray builds (`WindowSettings` step) and by a standard user's refused run; the
+  approval prompt itself (consent, credentials, cancel) was not driven by automation.
+- **Settings page length:** five cards and 16 categories make a long page (about 3,300 px at 100
+  percent); Save and Discard stay in view in the fixed bar.
 
 ## 6. QA checklist
 
@@ -264,7 +345,7 @@ the implementation, not by running it interactively.
 - [x] Risk shown as glyph plus text, never color alone (render 03; also in high contrast, render 03-highcontrast).
 - [x] Capacity bar states its denominator ("41.0 GB free of 476.0 GB") (render 01).
 - [x] Light and dark complete, dark title bar on window and dialog (render, code).
-- [x] Contrast: 61 of 61 checked pairings pass (section 3).
+- [x] Contrast: 89 of 89 checked pairings pass (section 3; 28 added for the Settings editor).
 - [x] 150 percent: no clipped or overlapping text, tables without needless scroll bars, no horizontal scroll bar (render *-150, `index.txt`).
 - [x] Narrow window (760 px): summary stacks, rows switch to the compact layout (render 17).
 - [x] Visible focus ring on buttons, rows, rail, tables (render: rail and dialog; code: all).
@@ -274,6 +355,9 @@ the implementation, not by running it interactively.
 - [x] Sources 7-bit ASCII (`[^\x00-\x7F]` search of `src/tray`, the script, the tests, the tokens).
 - [x] Build with 0 warnings (TreatWarningsAsErrors); `--self-test` exit 0 with the new parser checks.
 - [x] `tests/UserAction.Tests.ps1`: 29 passed on Windows PowerShell 5.1 and on PowerShell 7.
+- [x] Settings editor (2026-12-07): every field shows its value and source; policy-set fields locked with the reason (maintenance time, pressure floor, installation files in the sample); report-only notice at the top pointing to Mode; invalid values marked with a message and Save off; the MOVEBAK confirmation quotes the description with Cancel focused; partly refused and canceled saves explained; light, dark, the high contrast path, 760 px (render `settings\settings-01` to `-07`).
+- [x] `tests/ApplySettings.Tests.ps1`, `tests/UserAction.Tests.ps1`, `tests/Settings.Tests.ps1`: 112 passed on Windows PowerShell 5.1 and on PowerShell 7 (2026-12-07).
+- [x] Windows Sandbox acceptance with an unsigned build (2026-12-07): 177 checks, 169 passed; the 8 failures are the unsigned build's signature checks (and the AllSigned step, which needs a signing certificate). The `WindowSettings` step (9 checks: allowlist, policy and invalid rejections, registry, event 1004 per change, the Maintenance trigger moved at once and reset back, the result file's ACL) and the standard user's refused ApplySettings pass.
 - [ ] Narrator pass (not done).
 - [ ] Real high contrast theme and a second monitor at another DPI (not available here).
 - [x] End-to-end window run in Windows Sandbox (2026-11-04, signed build, tester-confirmed).
