@@ -106,6 +106,38 @@ Describe 'Setup wrapper: relaunch from the installed copy' {
     }
 }
 
+Describe 'Setup wrapper: module path of the deployment process' {
+
+    It 'falls back to the Windows PowerShell folders when the machine value is empty' {
+        $path = Get-DLWindowsPowerShellModulePath -MachineValue ''
+        $path | Should -Be ((Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules') + ';' + (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'))
+    }
+
+    # The setup started from a PowerShell 7 shell inherits PowerShell 7's module folders; a 5.1
+    # child that keeps them loads PowerShell 7's Microsoft.PowerShell.Security and fails.
+    It 'lets a Windows PowerShell child use the security cmdlets when started from a PowerShell 7 environment' -Skip:(-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'PowerShell\7\Modules\Microsoft.PowerShell.Security'))) {
+        $sandbox = New-DLSandbox
+        $saved = $env:PSModulePath
+        try
+        {
+            $probe = Join-Path $sandbox.Root 'probe.ps1'
+            $outFile = Join-Path $sandbox.Root 'probe.txt'
+            [System.IO.File]::WriteAllText($probe, ('$null = Get-Acl -LiteralPath $env:SystemRoot; [System.IO.File]::WriteAllText(''{0}'', $env:PSModulePath)' -f $outFile))
+            $env:PSModulePath = (Join-Path $env:ProgramFiles 'PowerShell\7\Modules') + ';' + $saved
+            $env:PSModulePath = Get-DLWindowsPowerShellModulePath
+            $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $code = Invoke-DLSetupProcess -FilePath $ps51 -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $probe)) -WorkingDirectory $sandbox.Root
+            $code | Should -Be 0
+            [System.IO.File]::ReadAllText($outFile) | Should -Not -Match 'PowerShell\\7'
+        }
+        finally
+        {
+            $env:PSModulePath = $saved
+            Remove-DLSandbox -Sandbox $sandbox
+        }
+    }
+}
+
 Describe 'Setup wrapper: extraction folder' {
 
     BeforeEach { $script:Sandbox = New-DLSandbox }

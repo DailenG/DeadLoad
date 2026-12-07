@@ -194,6 +194,24 @@ function Remove-DLSetupFolder
     }
 }
 
+function Get-DLWindowsPowerShellModulePath
+{
+    # The module path the deployment's Windows PowerShell 5.1 child gets. Started from a
+    # PowerShell 7 shell, this EXE inherits PowerShell 7's PSModulePath (its own module folders
+    # first), and PowerShell 7 only cleans that up for children that are powershell.exe itself.
+    # Passed on, it makes 5.1 load PowerShell 7's Microsoft.PowerShell.Security, whose type data
+    # clashes with 5.1's ("The member AuditToString is already present"), and the toolkit fails to
+    # load (60008). The machine value is what a powershell.exe started from Explorer gets; 5.1 adds
+    # the user's own folder itself.
+    param ([string]$MachineValue = [System.Environment]::GetEnvironmentVariable('PSModulePath', 'Machine'))
+
+    if ([string]::IsNullOrWhiteSpace($MachineValue))
+    {
+        return ((Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules') + ';' + (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'))
+    }
+    return $MachineValue
+}
+
 function Invoke-DLSetupProcess
 {
     # Runs a process in this console and returns its exit code. Not Start-Process -Wait: it also
@@ -286,6 +304,7 @@ function Invoke-DLSetupMain
         }
 
         [System.Environment]::SetEnvironmentVariable('DEADLOAD_SETUP_EXE', $selfPath, 'Process')
+        [System.Environment]::SetEnvironmentVariable('PSModulePath', (Get-DLWindowsPowerShellModulePath), 'Process')
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $deployScript = '"{0}"' -f (Join-Path $folder 'Invoke-AppDeployToolkit.ps1')
         Write-Host ('Running Invoke-AppDeployToolkit.ps1 {0}' -f ($argumentList -join ' '))
