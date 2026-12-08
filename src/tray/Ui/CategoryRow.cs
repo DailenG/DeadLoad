@@ -358,7 +358,7 @@ namespace DeadLoad.Tray.Ui
                 TextRenderer.DrawText(g, size, numberFont, new Rectangle(sizeRight - ThemeManager.S(SizeColumn), lineTop, ThemeManager.S(SizeColumn), titleFont.Height), sizeColor, back, Draw.SingleLine | TextFormatFlags.Right);
             }
 
-            if (Focused)
+            if (FocusCues.Show(this))
             {
                 Draw.Smooth(g);
                 int inset = ThemeManager.S(ThemeTokens.FocusWidth + ThemeTokens.FocusOffset);

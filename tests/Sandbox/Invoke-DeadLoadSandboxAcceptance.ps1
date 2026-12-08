@@ -9,9 +9,12 @@
         the tray running, applies package parameters, uninstalls and purges. Then the same for
         the setup EXE (DeadLoad-<version>-Setup.exe), run as a shell or RMM agent would run it:
         install with -ReportOnly 1, upgrade with the tray running, repair from the installed
-        copy, uninstall through the QuietUninstallString, reinstall and uninstall -PurgeData,
-        and a Chocolatey install upgraded by the setup and then removed by Chocolatey. Every
-        check is one row in results.json; summary.txt counts them; DONE marks the end.
+        copy, an interactive repair, uninstall through the QuietUninstallString, reinstall and
+        uninstall -PurgeData, and a Chocolatey install upgraded by the setup and then removed by
+        Chocolatey. Along the way: the tray each install starts for the signed-in user (never
+        elevated; a window only after an interactive run), the tray's --open hand-off, and the
+        Start menu shortcut each install, repair and Maintenance run puts back. Every check is
+        one row in results.json; summary.txt counts them; DONE marks the end.
 
         It changes the machine it runs on in every way a real install does, plus a local test
         account and machine execution policy: it refuses to run anywhere but Windows Sandbox.
@@ -97,19 +100,25 @@ function Get-LastRun
     return (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json)
 }
 
-function Wait-OnDemand
+function Wait-Task
 {
-    # Waits for an OnDemand run that started at or after $Since to finish.
-    param ([datetime]$Since, [int]$TimeoutSeconds = 900)
+    # Waits for a run of \DeadLoad\<Name> that started at or after $Since to finish.
+    param ([string]$Name, [datetime]$Since, [int]$TimeoutSeconds = 900)
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do
     {
         Start-Sleep -Seconds 5
-        $info = Get-ScheduledTaskInfo -TaskPath '\DeadLoad\' -TaskName 'OnDemand'
-        $state = (Get-ScheduledTask -TaskPath '\DeadLoad\' -TaskName 'OnDemand').State
+        $info = Get-ScheduledTaskInfo -TaskPath '\DeadLoad\' -TaskName $Name
+        $state = (Get-ScheduledTask -TaskPath '\DeadLoad\' -TaskName $Name).State
         if ($info.LastRunTime -ge $Since.AddSeconds(-2) -and [string]$state -ne 'Running') { return $info }
     } while ((Get-Date) -lt $deadline)
-    throw ('OnDemand did not finish within {0} s.' -f $TimeoutSeconds)
+    throw ('{0} did not finish within {1} s.' -f $Name, $TimeoutSeconds)
+}
+
+function Wait-OnDemand
+{
+    param ([datetime]$Since, [int]$TimeoutSeconds = 900)
+    return (Wait-Task -Name 'OnDemand' -Since $Since -TimeoutSeconds $TimeoutSeconds)
 }
 
 function Invoke-OnDemand
@@ -130,6 +139,163 @@ function Get-InstalledSignatureFailures
         Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } |
         Where-Object { (Get-AuthenticodeSignature -FilePath $_.FullName).Status -ne 'Valid' } |
         ForEach-Object { $_.FullName.Substring($installDir.Length + 1) })
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DLSandboxToken
+{
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int length, out int returned);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+
+    // TokenElevation (20): 1 elevated. TokenElevationType (18): 1 default, 2 full, 3 limited.
+    // Negative: the token could not be read.
+    public static int Query(int processId, int infoClass)
+    {
+        IntPtr process = OpenProcess(0x1000, false, processId);
+        if (process == IntPtr.Zero) { return -1; }
+        IntPtr token;
+        if (!OpenProcessToken(process, 0x8, out token)) { CloseHandle(process); return -2; }
+        int value;
+        int returned;
+        bool ok = GetTokenInformation(token, infoClass, out value, 4, out returned);
+        CloseHandle(token);
+        CloseHandle(process);
+        return ok ? value : -3;
+    }
+}
+'@
+
+$trayExe = Join-Path $installDir 'tray\DeadLoadTray.exe'
+$shortcutPath = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad.lnk'
+
+function Get-TrayProcess
+{
+    # Every DeadLoadTray with its account, session, elevation and visible window.
+    return @(Get-Process -Name 'DeadLoadTray' -IncludeUserName -ErrorAction SilentlyContinue | ForEach-Object {
+            $_.Refresh()
+            [pscustomobject]@{
+                Id = $_.Id; UserName = $_.UserName; SessionId = $_.SessionId
+                Elevated = [DLSandboxToken]::Query($_.Id, 20); ElevationType = [DLSandboxToken]::Query($_.Id, 18)
+                Window = ($_.MainWindowHandle -ne [IntPtr]::Zero); Title = $_.MainWindowTitle
+            }
+        })
+}
+
+function Format-Tray
+{
+    param ([object[]]$Tray)
+    if ($Tray.Count -eq 0) { return 'no tray process' }
+    return (($Tray | ForEach-Object { 'pid {0} {1} session {2} elevated {3} type {4} window {5} "{6}"' -f $_.Id, $_.UserName, $_.SessionId, $_.Elevated, $_.ElevationType, $_.Window, $_.Title }) -join '; ')
+}
+
+function Wait-Tray
+{
+    # Waits until a tray runs (and, with -Window, shows its window); returns the processes.
+    param ([switch]$Window, [int]$TimeoutSeconds = 30)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do
+    {
+        # @(): Windows PowerShell 5.1 gives a single [pscustomobject] no Count.
+        $tray = @(Get-TrayProcess)
+        if ($tray.Count -gt 0 -and (-not $Window -or @($tray | Where-Object { $_.Window }).Count -gt 0)) { break }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    # A window that would appear late must not be missed by a "no window" check either.
+    if (-not $Window) { Start-Sleep -Seconds 3; $tray = @(Get-TrayProcess) }
+    return , $tray
+}
+
+function Stop-Tray
+{
+    Get-Process -Name 'DeadLoadTray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20 -and @(Get-Process -Name 'DeadLoadTray' -ErrorAction SilentlyContinue).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
+}
+
+function Test-TrayStarted
+{
+    # The tray an install started: one process, the signed-in user's (the owner of the shell),
+    # started by Task Scheduler rather than by the elevated installer, with the user's own token
+    # (not elevated where UAC is on; Windows Sandbox runs with UAC off, where the shell itself
+    # is elevated and no limited token exists), with its window only when -Window.
+    param ([string]$Step, [switch]$Window, [int]$TimeoutSeconds = 30)
+    $tray = @(Wait-Tray -Window:$Window -TimeoutSeconds $TimeoutSeconds)
+    $shell = @(Get-Process -Name 'explorer' -IncludeUserName -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $user = $null
+    $shellElevated = $null
+    if ($shell.Count -gt 0)
+    {
+        $user = $shell[0].UserName
+        $shellElevated = [DLSandboxToken]::Query($shell[0].Id, 20)
+    }
+    $lua = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).EnableLUA
+    $mine = @($tray | Where-Object { $_.UserName -eq $user })
+    $parent = 'none'
+    $byScheduler = $false
+    if ($mine.Count -eq 1)
+    {
+        $parentId = (Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = {0}' -f $mine[0].Id)).ParentProcessId
+        $parentProcess = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = {0}' -f $parentId)
+        $parent = 'exited'
+        if ($parentProcess) { $parent = '{0} {1} (pid {2})' -f $parentProcess.Name, $parentProcess.CommandLine, $parentId }
+        # The Task Scheduler service's own process, whatever svchost group hosts it.
+        $byScheduler = $parentId -eq (Get-CimInstance -ClassName Win32_Service -Filter "Name = 'Schedule'").ProcessId
+    }
+    Add-Check -Step $Step -Check 'tray started for the signed-in user, one process' -Pass ($tray.Count -eq 1 -and $mine.Count -eq 1) -Actual ('user {0}; {1}' -f $user, (Format-Tray $tray))
+    $limited = $mine.Count -eq 1 -and $mine[0].ElevationType -ne 2 -and $mine[0].Elevated -eq $shellElevated -and ($lua -eq 0 -or $mine[0].Elevated -eq 0)
+    Add-Check -Step $Step -Check 'tray runs with the user''s own token, started by Task Scheduler (never the installer''s)' -Pass ($limited -and $byScheduler) -Actual ('EnableLUA {0}; shell elevated {1}; {2}; parent {3}' -f $lua, $shellElevated, (Format-Tray $mine), $parent)
+    if ($Window) { Add-Check -Step $Step -Check 'DeadLoad window open' -Pass ($mine.Count -eq 1 -and $mine[0].Window -and $mine[0].Title -like 'DeadLoad*') -Actual (Format-Tray $tray) }
+    else { Add-Check -Step $Step -Check 'no DeadLoad window open (icon only)' -Pass ($tray.Count -gt 0 -and @($tray | Where-Object { $_.Window }).Count -eq 0) -Actual (Format-Tray $tray) }
+}
+
+function Read-Shortcut
+{
+    if (-not (Test-Path -LiteralPath $shortcutPath)) { return $null }
+    $shell = New-Object -ComObject 'WScript.Shell'
+    $link = $shell.CreateShortcut($shortcutPath)
+    return [pscustomobject]@{ TargetPath = $link.TargetPath; Arguments = $link.Arguments; IconLocation = $link.IconLocation; WorkingDirectory = $link.WorkingDirectory; Description = $link.Description }
+}
+
+function Test-Shortcut
+{
+    param ([string]$Step, [string]$Check = 'Start menu shortcut DeadLoad.lnk: tray exe --open, its icon, tray folder')
+    $link = Read-Shortcut
+    $ok = $null -ne $link -and $link.TargetPath -eq $trayExe -and $link.Arguments -eq '--open' -and $link.IconLocation -eq ('{0},0' -f $trayExe) -and $link.WorkingDirectory -eq (Join-Path $installDir 'tray')
+    $actual = 'absent'
+    if ($link) { $actual = 'target {0}; arguments {1}; icon {2}; folder {3}' -f $link.TargetPath, $link.Arguments, $link.IconLocation, $link.WorkingDirectory }
+    $leftovers = @(Get-ChildItem -LiteralPath (Split-Path -Path $shortcutPath -Parent) -Filter 'DeadLoad.*.tmp.lnk' -ErrorAction SilentlyContinue).Count
+    Add-Check -Step $Step -Check $Check -Pass ($ok -and $leftovers -eq 0) -Actual ('{0}; temporary files {1}' -f $actual, $leftovers)
+}
+
+function Set-WrongShortcut
+{
+    # A shortcut a user or another tool changed: other arguments and icon.
+    $shell = New-Object -ComObject 'WScript.Shell'
+    $link = $shell.CreateShortcut($shortcutPath)
+    $link.TargetPath = $trayExe
+    $link.Arguments = ''
+    $link.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',3'
+    $link.Save()
+}
+
+function Get-ShortcutLogLine
+{
+    return @(Get-ChildItem -LiteralPath (Join-Path $dataDir 'logs') -Filter 'deadload-*.log' -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName } | Where-Object { $_ -match 'Start menu shortcut' })
+}
+
+function Invoke-Maintenance
+{
+    # Runs \DeadLoad\Maintenance; returns its task result and the shortcut line it logged.
+    $before = (Get-ShortcutLogLine).Count
+    $since = Get-Date
+    Start-ScheduledTask -TaskPath '\DeadLoad\' -TaskName 'Maintenance'
+    $info = Wait-Task -Name 'Maintenance' -Since $since
+    $lines = @(Get-ShortcutLogLine)
+    return [pscustomobject]@{ Info = $info; Line = (($lines | Select-Object -Skip $before) -join ' | ') }
 }
 
 function Test-InstalledState
@@ -255,6 +421,12 @@ Invoke-Step -Step 'Install' -Body {
     $result = Invoke-Choco -Name 'install' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $InstallVersion, '-y', '--no-progress')
     Add-Check -Step 'Install' -Check ('choco install {0} exit 0, no restart' -f $InstallVersion) -Pass ($result.Exit -eq 0 -and $result.Output -notmatch '(?i)reboot is required|restart required') -Actual ('exit {0}' -f $result.Exit)
     Test-InstalledState -Step 'Install' -Version $InstallVersion
+    Test-Shortcut -Step 'Install' -Check 'Chocolatey install creates the Start menu shortcut (tray exe --open, its icon)'
+    Test-TrayStarted -Step 'Install'
+    $modeLine = @($result.Output -split "`r?`n" | Where-Object { $_ -match 'installed in .+ and ' }) -join ''
+    Add-Check -Step 'Install' -Check 'last line states the mode (no /ReportOnly: cleans up on its schedule, the default)' -Pass ($modeLine -match 'cleans up on its schedule \(the default') -Actual $modeLine
+    # The upgrade below starts its own tray as the standard user.
+    Stop-Tray
     Add-Check -Step 'Install' -Check 'legacy folder removed' -Pass (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Get-FreeSpace'))) -Actual ''
     $legacyTask = Get-ScheduledTask -TaskPath '\' -TaskName 'Get-FreeSpace Cleanup' -ErrorAction SilentlyContinue
     $otherTask = Get-ScheduledTask -TaskPath '\' -TaskName 'FreeSpace Report Unrelated' -ErrorAction SilentlyContinue
@@ -497,6 +669,7 @@ Invoke-Step -Step 'Uninstall' -Body {
     Add-Check -Step 'Uninstall' -Check 'tasks and task folder removed' -Pass ($tasks.Count -eq 0 -and $folderGone) -Actual ('tasks {0}; folder gone {1}' -f $tasks.Count, $folderGone)
     $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
     Add-Check -Step 'Uninstall' -Check 'Run value absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    Add-Check -Step 'Uninstall' -Check 'Start menu shortcut removed' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
     $source = [Diagnostics.EventLog]::SourceExists('DeadLoad')
     Add-Check -Step 'Uninstall' -Check 'event source removed' -Pass (-not $source) -Actual $source
     Add-Check -Step 'Uninstall' -Check 'Program Files\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $installDir)) -Actual ''
@@ -511,6 +684,8 @@ Invoke-Step -Step 'Uninstall' -Body {
 Invoke-Step -Step 'Purge' -Body {
     $install = Invoke-Choco -Name 'reinstall' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--no-progress')
     Add-Check -Step 'Purge' -Check 'reinstall exit 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
+    # A running tray holds its exe: an uninstall then leaves the program folder (documented).
+    Stop-Tray
     $result = Invoke-Choco -Name 'purge' -Arguments @('uninstall', 'deadload', '-y', '--no-progress', '--params', "'/PurgeData'")
     Add-Check -Step 'Purge' -Check 'uninstall /PurgeData exit 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
     Add-Check -Step 'Purge' -Check 'ProgramData\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $dataDir)) -Actual ''
@@ -578,6 +753,15 @@ Invoke-Step -Step 'SetupInstall' -Body {
     Add-Check -Step 'SetupInstall' -Check ('setup {0} -ReportOnly 1 from a shell exits 0' -f $InstallVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
     Add-Check -Step 'SetupInstall' -Check 'a shell run chooses -DeployMode Silent' -Pass ($result.Output -match '-DeployMode Silent') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'Running Invoke-AppDeployToolkit' }) -join '')
     Test-InstalledState -Step 'SetupInstall' -Version $InstallVersion
+    Test-Shortcut -Step 'SetupInstall'
+    Test-TrayStarted -Step 'SetupInstall'
+    $expected = 'DeadLoad {0} is installed and runs in report-only mode: it measures and reports, and deletes nothing (set on this computer' -f $InstallVersion
+    $log = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'Logs\Software') -File -Filter 'DeadLoad*Install*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1)
+    $logText = ''
+    if ($log.Count -gt 0) { $logText = Get-Content -LiteralPath $log[0].FullName -Raw }
+    Add-Check -Step 'SetupInstall' -Check 'silent install states report-only mode on the console and in the log' -Pass ($result.Output.Contains($expected) -and $logText.Contains($expected)) -Actual ('console {0}; log {1}' -f $result.Output.Contains($expected), $logText.Contains($expected))
+    # The upgrade below starts its own tray as the standard user.
+    Stop-Tray
     $reportOnly = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).ReportOnly
     Add-Check -Step 'SetupInstall' -Check 'ReportOnly = 1' -Pass ($reportOnly -eq 1) -Actual ([string]$reportOnly)
     Test-SetupEntry -Step 'SetupInstall' -Version $InstallVersion -Exe $setupInstall
@@ -608,12 +792,61 @@ Invoke-Step -Step 'SetupUpgrade' -Body {
     foreach ($process in $after) { Stop-Process -Id $process.Id -Force }
 
     # Repair from the installed copy: it must relaunch from a temporary copy, since it cannot
-    # replace itself, and leave the identical copy in place.
+    # replace itself, and leave the identical copy in place. It puts back a deleted shortcut.
+    Remove-Item -LiteralPath $shortcutPath -Force
     $repair = Invoke-Setup -Name 'repair' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Repair')
     Add-Check -Step 'SetupUpgrade' -Check 'Repair from the installed copy exits 0 through a temporary copy' -Pass ($repair.Exit -eq 0 -and $repair.Output -match 'temporary copy') -Actual ('exit {0}' -f $repair.Exit)
     Test-SetupEntry -Step 'SetupUpgrade' -Version $UpgradeVersion -Exe $setupUpgrade
+    Test-Shortcut -Step 'SetupUpgrade' -Check 'silent repair recreates the deleted Start menu shortcut'
+    Test-TrayStarted -Step 'SetupUpgrade'
+    Stop-Tray
     $left = Get-ExtractionFolders
     Add-Check -Step 'SetupUpgrade' -Check 'extraction folders and temporary copy deleted' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+}
+
+Invoke-Step -Step 'Maintenance' -Body {
+    # D38: the SYSTEM Maintenance run (report-only here) puts back a changed or deleted shortcut.
+    Set-WrongShortcut
+    $run = Invoke-Maintenance
+    Add-Check -Step 'Maintenance' -Check 'Maintenance task result 0' -Pass ($run.Info.LastTaskResult -eq 0) -Actual ('LastTaskResult {0}' -f $run.Info.LastTaskResult)
+    Test-Shortcut -Step 'Maintenance' -Check 'Maintenance repairs a shortcut with other arguments and icon'
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Repaired' -Pass ($run.Line -match 'Start menu shortcut: Repaired') -Actual $run.Line
+    Remove-Item -LiteralPath $shortcutPath -Force
+    $run = Invoke-Maintenance
+    Test-Shortcut -Step 'Maintenance' -Check 'Maintenance recreates a deleted shortcut'
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Created' -Pass ($run.Line -match 'Start menu shortcut: Created') -Actual $run.Line
+    $run = Invoke-Maintenance
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Current (left alone)' -Pass ($run.Line -match 'Start menu shortcut: Current') -Actual $run.Line
+}
+
+Invoke-Step -Step 'SetupInteractive' -Body {
+    # As a double-click after UAC runs it, answered by its arguments: Repair never asks, and
+    # with no tray running there is nothing to close. The final prompt closes itself after two
+    # minutes; the window must be open while it shows.
+    Stop-Tray
+    $log = Join-Path $OutputPath 'setup-interactive.log'
+    $process = Start-Process -FilePath $setupCopy -ArgumentList '-DeploymentType Repair -DeployMode Interactive' -RedirectStandardOutput $log -WindowStyle Hidden -PassThru
+    $null = $process.Handle
+    Test-TrayStarted -Step 'SetupInteractive' -Window -TimeoutSeconds 300
+    $exited = $process.WaitForExit(600000)
+    $exit = $null
+    if ($exited) { $exit = $process.ExitCode }
+    Add-Check -Step 'SetupInteractive' -Check 'interactive repair exits 0' -Pass ($exited -and $exit -eq 0) -Actual ('exited {0}; exit {1}' -f $exited, $exit)
+    $text = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+    Add-Check -Step 'SetupInteractive' -Check 'interactive run states the mode too' -Pass ([string]$text -match 'is installed and runs in report-only mode') -Actual (@([string]$text -split "`r?`n" | Where-Object { $_ -match 'is installed and' }) -join '')
+    $left = Get-ExtractionFolders
+    Add-Check -Step 'SetupInteractive' -Check 'extraction folders and temporary copy deleted after the final prompt' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+    Stop-Tray
+
+    # The tray's --open hand-off: a second start asks the running tray to open its window.
+    $first = Start-Process -FilePath $trayExe -PassThru
+    $tray = @(Wait-Tray)
+    Add-Check -Step 'SetupInteractive' -Check 'tray started with no argument shows no window' -Pass ($tray.Count -eq 1 -and -not $tray[0].Window) -Actual (Format-Tray $tray)
+    $second = Start-Process -FilePath $trayExe -ArgumentList '--open' -PassThru
+    $handedOff = $second.WaitForExit(15000)
+    $tray = @(Wait-Tray -Window)
+    Add-Check -Step 'SetupInteractive' -Check 'a second start with --open exits and the running tray opens its window' -Pass ($handedOff -and $tray.Count -eq 1 -and $tray[0].Id -eq $first.Id -and $tray[0].Window) -Actual ('second exited {0}; first pid {1}; {2}' -f $handedOff, $first.Id, (Format-Tray $tray))
+    Stop-Tray
 }
 
 Invoke-Step -Step 'SetupQuietUninstall' -Body {
@@ -633,6 +866,7 @@ Invoke-Step -Step 'SetupQuietUninstall' -Body {
     Add-Check -Step 'SetupQuietUninstall' -Check 'Program Files\DeadLoad removed, the running setup copy included' -Pass (-not (Test-Path -LiteralPath $installDir)) -Actual ($remaining -join ', ')
     $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
     Add-Check -Step 'SetupQuietUninstall' -Check 'Run value absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    Add-Check -Step 'SetupQuietUninstall' -Check 'Start menu shortcut removed' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
     $source = [Diagnostics.EventLog]::SourceExists('DeadLoad')
     Add-Check -Step 'SetupQuietUninstall' -Check 'event source removed' -Pass (-not $source) -Actual $source
     Add-Check -Step 'SetupQuietUninstall' -Check 'ProgramData\DeadLoad kept' -Pass (Test-Path -LiteralPath (Join-Path $dataDir 'last-run.json')) -Actual ''
@@ -646,6 +880,9 @@ Invoke-Step -Step 'SetupQuietUninstall' -Body {
 Invoke-Step -Step 'SetupPurge' -Body {
     $install = Invoke-Setup -Name 'reinstall' -FilePath $setupUpgrade -Arguments @('-ReportOnly', '0')
     Add-Check -Step 'SetupPurge' -Check 'reinstall with -ReportOnly 0 exits 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
+    $modeLine = @($install.Output -split "`r?`n" | Where-Object { $_ -match 'is installed and' }) -join ''
+    Add-Check -Step 'SetupPurge' -Check 'silent install with -ReportOnly 0 states that DeadLoad cleans up on its schedule' -Pass ($modeLine -match 'is installed and cleans up on its schedule') -Actual $modeLine
+    Stop-Tray
     $names = @((Get-Item -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).GetValueNames())
     Add-Check -Step 'SetupPurge' -Check '-ReportOnly 0 removed the local ReportOnly value' -Pass ($names -notcontains 'ReportOnly') -Actual ($names -join ',')
     $result = Invoke-Setup -Name 'purge' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Uninstall', '-PurgeData')
@@ -660,13 +897,16 @@ Invoke-Step -Step 'Coexist' -Body {
     $chocoInstall = Invoke-Choco -Name 'coexist-install' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $InstallVersion, '-y', '--no-progress')
     Add-Check -Step 'Coexist' -Check ('choco install {0} exit 0' -f $InstallVersion) -Pass ($chocoInstall.Exit -eq 0) -Actual ('exit {0}' -f $chocoInstall.Exit)
     Add-Check -Step 'Coexist' -Check 'Chocolatey writes no Apps and features entry' -Pass (-not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    Test-Shortcut -Step 'Coexist' -Check 'Chocolatey install creates the Start menu shortcut'
     $setup = Invoke-Setup -Name 'coexist-setup' -FilePath $setupUpgrade
     Add-Check -Step 'Coexist' -Check ('setup {0} over the Chocolatey install exits 0' -f $UpgradeVersion) -Pass ($setup.Exit -eq 0) -Actual ('exit {0}' -f $setup.Exit)
     Test-InstalledState -Step 'Coexist' -Version $UpgradeVersion
     Test-SetupEntry -Step 'Coexist' -Version $UpgradeVersion -Exe $setupUpgrade
+    Stop-Tray
     $remove = Invoke-Choco -Name 'coexist-uninstall' -Arguments @('uninstall', 'deadload', '-y', '--no-progress')
     Add-Check -Step 'Coexist' -Check 'choco uninstall exit 0' -Pass ($remove.Exit -eq 0) -Actual ('exit {0}' -f $remove.Exit)
     Add-Check -Step 'Coexist' -Check 'choco uninstall also removes the setup''s entry and copy' -Pass (-not (Test-Path -LiteralPath $uninstallKey) -and -not (Test-Path -LiteralPath $installDir)) -Actual ''
+    Add-Check -Step 'Coexist' -Check 'choco uninstall removes the Start menu shortcut' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
 }
 
 $psadtLogs = Join-Path $OutputPath 'psadt-logs'

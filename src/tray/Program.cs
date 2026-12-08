@@ -10,15 +10,26 @@ namespace DeadLoad.Tray
     internal static class Program
     {
         private const string MutexName = @"Local\DeadLoadTray";
+        // Set by a second start with --open; the running tray opens its window. Local\ scopes it
+        // to this session, like the mutex.
+        private const string OpenEventName = @"Local\DeadLoadTray.Open";
+
+        /// <summary>The switch that opens the DeadLoad window (Start menu shortcut, interactive setup).</summary>
+        internal const string OpenSwitch = "--open";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int processId);
 
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int processId);
+
         private const int AttachParentProcess = -1;
+        private const int AnyProcess = -1;
 
         [STAThread]
         private static int Main(string[] args)
         {
+            bool open = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
@@ -34,26 +45,54 @@ namespace DeadLoad.Tray
                     string outDir = i + 1 < args.Length ? args[i + 1] : Path.Combine(Environment.CurrentDirectory, "ui-render");
                     return RenderSamples(outDir);
                 }
+                if (string.Equals(arg, OpenSwitch, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "/open", StringComparison.OrdinalIgnoreCase))
+                {
+                    open = true;
+                }
             }
 
             TraySettings settings = TraySettings.Load();
             if (!settings.ShowTray) { return 0; }
 
-            // One tray per user session: the Run key starts it at every sign-in, and a user may
-            // also start it by hand. Local\ scopes the mutex to this session.
-            bool created;
-            using (var mutex = new Mutex(true, MutexName, out created))
+            // Created (or opened) before the mutex is taken, so a second start that arrives while
+            // this one starts up still finds it; its signal then opens the window once the
+            // message loop runs. Access denied: a tray started elevated (higher integrity) owns
+            // both, so a tray already runs in this session.
+            EventWaitHandle openSignal;
+            try { openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenEventName); }
+            catch (UnauthorizedAccessException) { return 0; }
+            using (openSignal)
             {
-                if (!created) { return 0; }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                // Awaited user actions resume on the UI thread through this context.
-                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-                using (var context = new TrayContext(settings))
+                // One tray per user session: the Run key starts it at every sign-in, and a user may
+                // also start it by hand. Local\ scopes the mutex to this session.
+                bool created;
+                Mutex mutex;
+                try { mutex = new Mutex(true, MutexName, out created); }
+                catch (UnauthorizedAccessException) { return 0; }
+                using (mutex)
                 {
-                    Application.Run(context);
+                    if (!created)
+                    {
+                        if (open)
+                        {
+                            // The running tray opens its window. This start may hand on the
+                            // foreground right it got from the user's click; the tray has none.
+                            AllowSetForegroundWindow(AnyProcess);
+                            openSignal.Set();
+                        }
+                        return 0;
+                    }
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    // Awaited user actions resume on the UI thread through this context.
+                    SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                    using (var context = new TrayContext(settings, openSignal, open))
+                    {
+                        Application.Run(context);
+                    }
+                    mutex.ReleaseMutex();
                 }
-                mutex.ReleaseMutex();
             }
             return 0;
         }

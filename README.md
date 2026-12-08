@@ -91,7 +91,10 @@ Download `DeadLoad-<version>-Setup.exe` from the latest release on the
 [Releases page](https://github.com/DailenG/DeadLoad/releases) and double-click it, on a test
 machine first. Windows asks for administrator rights; the setup then asks whether DeadLoad starts
 in **report-only** mode (recommended: it measures and reports, and deletes nothing) or cleans up on
-its schedule, installs, and adds DeadLoad to Apps and features.
+its schedule, installs, and adds DeadLoad to Apps and features. DeadLoad then appears in the
+notification area and its window opens; open it any time from the Start menu entry "DeadLoad".
+The installer's last line says whether DeadLoad is in report-only mode or cleans up on its
+schedule.
 
 For RMM tools, Intune (Win32 app) or scripts, run it silently; it returns an exit code:
 

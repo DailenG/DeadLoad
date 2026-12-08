@@ -7,18 +7,24 @@ Installs, upgrades, repairs or uninstalls DeadLoad: the deployment script of the
 The install and uninstall sequences are not here: they are Install-DLProduct and
 Uninstall-DLProduct in SupportFiles\DeadLoad.Install.psm1, the module the Chocolatey package runs
 too, so both packages behave the same. This script adds what only the setup does: dialogs in an
-interactive run, closing and restarting the tray, and the Apps and features entry with the setup's
-own copy.
+interactive run, closing the tray before its files are replaced, and the Apps and features entry
+with the setup's own copy.
 
 The setup EXE (packaging/setup/DeadLoad-Setup.ps1) extracts this package, sets DEADLOAD_SETUP_EXE
 to its own path and runs this script with Windows PowerShell. It always passes -DeployMode: Silent
 for SYSTEM, redirected input or output and shared consoles (RMM agents, scripts, shells),
 Interactive when double-clicked.
 
+After an install or repair (unless -NoTray) the tray is started for the user signed in at the
+console, never elevated (Start-DLTrayForUser in the install module): an interactive run also
+opens the DeadLoad window (a running tray opens its own); a silent run starts the icon only and
+does nothing more when the tray already runs. With nobody signed in nothing is started; the Run
+value starts the tray at the next sign-in. The last line of every install says whether DeadLoad
+runs report-only or cleans up on its schedule, and whether Group Policy decides it.
+
 Interactive runs (and only those):
   - Install, Repair and Uninstall close a running DeadLoadTray through the close-programs dialog
-    (60 second countdown) and, after an install or repair, start it again for the signed-in user
-    unless -NoTray was given.
+    (60 second countdown) before files are replaced or removed.
   - Install without -ReportOnly asks how DeadLoad should start; report-only is the recommended
     choice and the one taken when the question times out (D29: interactive installs choose
     report-only during 0.x).
@@ -37,7 +43,7 @@ value (runs act again unless policy says otherwise). Absent: an interactive inst
 run leaves an administrator's local value alone.
 
 .PARAMETER NoTray
-Do not start the tray at sign-in (removes the Run value on upgrade) and do not restart it.
+Do not start the tray at sign-in (removes the Run value on upgrade) and do not start it now.
 
 .PARAMETER InstallAdmxLocally
 Copy the ADMX and ADML into %SystemRoot%\PolicyDefinitions.
@@ -178,31 +184,11 @@ function Test-DLInteractive
 function Close-DLTray
 {
     # Interactive only: the close-programs dialog closes the tray in every session after a
-    # countdown. Returns whether a tray was running, so it can be started again afterwards.
-    if (-not (Test-DLInteractive)) { return $false }
-    $running = @(Get-Process -Name $trayProcessName -ErrorAction SilentlyContinue).Count -gt 0
-    if ($running)
+    # countdown, so its files can be replaced. Install-DLProduct starts it again afterwards.
+    if (-not (Test-DLInteractive)) { return }
+    if (@(Get-Process -Name $trayProcessName -ErrorAction SilentlyContinue).Count -gt 0)
     {
         Show-ADTInstallationWelcome -CloseProcesses @{ Name = $trayProcessName; Description = 'DeadLoad tray' } -CloseProcessesCountdown 60 -AllowMove
-    }
-    return $running
-}
-
-function Start-DLTray
-{
-    # Starts the tray again for the signed-in user. Not fatal: with nobody signed in it starts
-    # at the next sign-in from the Run value anyway.
-    param ([System.String]$TrayExe)
-
-    if (-not $TrayExe -or -not (Test-Path -LiteralPath $TrayExe -PathType Leaf)) { return }
-    try
-    {
-        Start-ADTProcessAsUser -FilePath $TrayExe -NoWait
-        Write-ADTLogEntry -Message "Started the tray again for the signed-in user: $TrayExe"
-    }
-    catch
-    {
-        Write-ADTLogEntry -Message "Could not start the tray for the signed-in user; it starts at the next sign-in: $_" -Severity 2
     }
 }
 
@@ -229,7 +215,7 @@ function Install-DLSetupProduct
     $choice = $ReportOnly
     if ($Ask -and -not $choice -and (Test-DLInteractive)) { $choice = Read-DLReportOnlyChoice }
     $options = Get-DLSetupOptions -ReportOnlyChoice $choice
-    $trayClosed = Close-DLTray
+    Close-DLTray
     Show-ADTInstallationProgress -StatusMessage "Installing DeadLoad $productVersion..."
 
     $adtSession.InstallPhase = $adtSession.DeploymentType
@@ -242,16 +228,22 @@ function Install-DLSetupProduct
     {
         Write-ADTLogEntry -Message 'Not started by the setup EXE (DEADLOAD_SETUP_EXE is not set): no setup copy and no Apps and features entry.' -Severity 2
     }
-    $result = Invoke-DLLogged -Step { Install-DLProduct -Payload $adtSession.DirFiles -Options $options -InstallPath $installPath -SetupExe $setupExe -Confirm:$false }
+    # Double-clicked: the user sees the DeadLoad window; RMM, Intune and shells: the icon only.
+    $startTray = 'Icon'
+    if (Test-DLInteractive) { $startTray = 'Window' }
+    $result = Invoke-DLLogged -Step { Install-DLProduct -Payload $adtSession.DirFiles -Options $options -InstallPath $installPath -SetupExe $setupExe -StartTray $startTray -Confirm:$false }
 
     $adtSession.InstallPhase = "Post-$($adtSession.DeploymentType)"
-    if ($trayClosed -and -not $NoTray) { Start-DLTray -TrayExe $result.TrayExe }
+    # The last line of the log and of the console says how DeadLoad now runs, so an unattended
+    # install that ends in cleanup mode is visible; an interactive run shows the same sentence.
+    $message = "DeadLoad $productVersion is installed and $($result.Mode)."
+    Write-ADTLogEntry -Message $message
     if (Test-DLInteractive)
     {
-        $mode = 'cleans up on its schedule'
-        if ($options.ReportOnly -eq $true) { $mode = 'runs in report-only mode: it measures and reports, and deletes nothing' }
-        elseif ($null -eq $options.ReportOnly) { $mode = 'keeps its current start mode' }
-        Show-ADTInstallationPrompt -Title "DeadLoad $productVersion" -Message "DeadLoad $productVersion is installed and $mode." -ButtonRightText 'OK' -NoWait
+        # Waits for OK (or closes itself after two minutes): a prompt left open after the setup
+        # exits (-NoWait) runs the toolkit's dialog process from the extraction folder, which
+        # then cannot be deleted.
+        Show-ADTInstallationPrompt -Title "DeadLoad $productVersion" -Message $message -ButtonRightText 'OK' -Timeout 120 -NoExitOnTimeout
     }
 }
 
@@ -283,7 +275,7 @@ function Uninstall-ADTDeployment
     )
 
     $adtSession.InstallPhase = "Pre-$($adtSession.DeploymentType)"
-    [void](Close-DLTray)
+    Close-DLTray
     Show-ADTInstallationProgress -StatusMessage 'Removing DeadLoad...'
 
     $adtSession.InstallPhase = $adtSession.DeploymentType

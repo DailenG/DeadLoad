@@ -786,3 +786,17 @@ changed only with Group Policy or Set-DeadLoadSetting, not from the DeadLoad win
 Revit categories), `<name> is named more than once in this request.`, `Set by Group Policy:
 <name> stays "<value>". Change it in the policy.`, `Invalid value "<v>" for <name>: <reason>.`
 (`expected HH:mm`, `above maximum 90`, `<entry>: network paths are not allowed`, ...).
+
+## 12. Tray command line
+
+`DeadLoadTray.exe` runs once per user session (a `Local\` mutex). Its arguments:
+
+| Argument | Meaning |
+|---|---|
+| (none) | Starts the tray icon; no window. A second start while the tray runs exits at once. This is what the `HKLM\...\Run` value and silent installs (setup EXE in silent mode, Chocolatey) start. |
+| `--open` (also `/open`) | Opens the DeadLoad window on the Cleanup page. Not running: starts the tray and opens the window. Already running in this session: signals the running tray (the `Local\DeadLoadTray.Open` event), which opens or brings forward its one window, and exits. The all-users Start menu shortcut and interactive installs use it. |
+| `--self-test` | Prints what the tray resolves (paths, settings, parser checks) and exits 0, or 1 on a failure. No UI, no Task Scheduler, no state written. |
+
+With `ShowTray` off by policy every start exits at once, `--open` included. The installers start
+the tray for the user signed in at the console through a one-time scheduled task (logon type
+Interactive, run level Limited), never elevated; see ARCHITECTURE section 13.

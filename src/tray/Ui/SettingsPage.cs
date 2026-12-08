@@ -145,6 +145,13 @@ namespace DeadLoad.Tray.Ui
             Render(false);
         }
 
+        /// <summary>The on/off row of one category in the current view, or null (the render harness focuses it).</summary>
+        public Control CategoryToggle(string id)
+        {
+            FieldView view;
+            return views.TryGetValue(@"Categories\" + id + @"\Enabled", out view) ? view.Repaint : null;
+        }
+
         /// <summary>Drops every unsaved edit and message without rebuilding the view.</summary>
         public void DiscardEdits()
         {

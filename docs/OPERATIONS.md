@@ -91,6 +91,14 @@ write the wrong registry view and Program Files). In order, every step idempoten
 
 No step restarts the machine or interrupts a signed-in user.
 
+Afterwards the tray starts for the signed-in user, without administrator rights: double-clicking
+the setup also opens the DeadLoad window; RMM, Intune, script and Chocolatey installs start the
+icon only. If nobody is signed in, the tray starts at the next sign-in. `-NoTray` / `/NoTray`
+prevents both. The all-users Start menu entry "DeadLoad" (opens the window) is created or
+repaired. The last line, in the console, the Chocolatey output and the PSADT log, states whether
+DeadLoad runs in report-only mode or cleans up on its schedule, and whether Group Policy decides
+it.
+
 ## 3. Parameters and exit codes
 
 | Setup EXE | Chocolatey | Install / upgrade | Uninstall |
@@ -133,7 +141,8 @@ choco upgrade deadload --source <folder or feed> -y [--params "'/NoTray'"]
 The same install steps run again: the payload is swapped in, the ACL and registry values
 re-applied and the tasks replaced from the effective schedule. Reports, logs and local settings
 (report-only included, unless `-ReportOnly` is passed) are kept. A silent upgrade never stops a
-running tray; an interactive one closes it and starts it again.
+running tray; an interactive one closes it and starts it again with the window. The Start menu
+entry is repaired, and the weekly Maintenance run also puts it back if it was removed.
 
 ## 5. Uninstall
 
@@ -145,7 +154,8 @@ choco uninstall deadload -y [--params "'/PurgeData'"]
 ```
 
 Removes the three tasks and the `\DeadLoad\` task folder (through the installed module), the
-tray Run value, the event source, the Apps and features entry and `%ProgramFiles%\DeadLoad`.
+tray Run value, the event source, the Apps and features entry, the Start menu entry and
+`%ProgramFiles%\DeadLoad`.
 `HKLM\SOFTWARE\DeadLoad` loses `Version` and `InstallPath`; the key goes only when nothing else is
 in it, or with purge. `%ProgramData%\DeadLoad` (reports and logs) is kept unless purge.
 `HKLM\SOFTWARE\Policies\DeadLoad` belongs to Group Policy and is never touched. If a user still

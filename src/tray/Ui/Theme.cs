@@ -417,6 +417,7 @@ namespace DeadLoad.Tray.Ui
     {
         public const int WM_CHANGEUISTATE = 0x0127;
         public const int WM_DPICHANGED = 0x02E0;
+        public const int UIS_SET = 1;
         public const int UIS_CLEAR = 2;
         public const int UISF_HIDEFOCUS = 0x1;
         public const int UISF_HIDEACCEL = 0x2;
@@ -425,6 +426,9 @@ namespace DeadLoad.Tray.Ui
 
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetFocus();
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -469,13 +473,6 @@ namespace DeadLoad.Tray.Ui
             {
                 // Older uxtheme: the default theme applies.
             }
-        }
-
-        /// <summary>Keyboard focus cues on from the start, not only after the first Alt or Tab press.</summary>
-        public static void ShowFocusCues(Control control)
-        {
-            int wParam = UIS_CLEAR | ((UISF_HIDEFOCUS | UISF_HIDEACCEL) << 16);
-            SendMessage(control.Handle, WM_CHANGEUISTATE, (IntPtr)wParam, IntPtr.Zero);
         }
     }
 }

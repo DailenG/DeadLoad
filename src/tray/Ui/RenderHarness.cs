@@ -256,6 +256,24 @@ namespace DeadLoad.Tray.Ui
                 window.ShowPage(PageId.Settings);
                 Save(window, outDir, "settings-01-editor" + suffix, written);
 
+                // A category row focused from the keyboard (Tab or an arrow key): its whole ring,
+                // top edge included, beside the rows above and below it. A click shows no ring.
+                Control row = page.CategoryToggle("autocad.movebak");
+                if (row != null)
+                {
+                    FocusCues.Keyboard = true;
+                    try
+                    {
+                        window.Activate();
+                        row.Focus();
+                        Save(window, outDir, "settings-08-category-keyboard-focus" + suffix, written);
+                    }
+                    finally
+                    {
+                        FocusCues.Keyboard = false;
+                    }
+                }
+
                 // "Clean up on schedule", two days, and three values the page refuses to send.
                 page.SetEdit(@"General\ReportOnly", "0");
                 page.SetEdit(@"Schedule\MaintenanceDays", "Monday,Thursday");

@@ -222,7 +222,7 @@ namespace DeadLoad.Tray.Ui
         {
             Palette p = ThemeManager.Palette;
             e.Graphics.Clear(BackColor);
-            if (list.Focused)
+            if (FocusCues.Show(list))
             {
                 using (var pen = new Pen(p.Focus, 2f))
                 {
@@ -289,7 +289,7 @@ namespace DeadLoad.Tray.Ui
             if (column.Right) { flags |= TextFormatFlags.Right; }
             Font font = column.Path ? pathFont : (column.Numeric ? numberFont : cellFont);
             TextRenderer.DrawText(e.Graphics, e.SubItem.Text, font, rect, p.TextPrimary, back, flags);
-            if (e.ColumnIndex == 0 && e.Item.Focused && list.Focused)
+            if (e.ColumnIndex == 0 && e.Item.Focused && FocusCues.Show(list))
             {
                 // The focused row inside the focused list: a 1 px inset outline across the row.
                 Rectangle row = e.Item.Bounds;

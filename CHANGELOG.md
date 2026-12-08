@@ -86,6 +86,16 @@ The first release. DeadLoad 0.1.0 was never published.
   locked. Turning on an AutoCAD category (MOVEBAK included) or a Review or Restricted one asks you
   to confirm first, quoting what the category holds.
 - When report-only mode is on, the Settings page says so at the top and shows how to leave it.
+- A "DeadLoad" Start menu entry for all users opens the DeadLoad window. Every install, upgrade
+  and repair puts it back if it is missing or changed, the weekly maintenance run repairs it too,
+  and uninstall removes it.
+- After an install, upgrade or repair, the tray starts for the signed-in user, never with
+  administrator rights. Double-clicking the setup also opens the DeadLoad window; silent installs
+  (RMM, Intune, shells) and Chocolatey start only the tray icon. `-NoTray` / `/NoTray` prevents
+  this. `DeadLoadTray.exe --open` opens the window, or brings it forward if the tray is running.
+- Every install ends by saying whether DeadLoad runs in report-only mode or cleans up on its
+  schedule, and whether Group Policy decides it.
+- Focus rings in the DeadLoad window appear only when you move with the keyboard.
 
 ### Changed
 

@@ -134,6 +134,15 @@ function Invoke-DeadLoad
             Write-DLEvent -Run $run -Id 3002 -Level Warning -Message ('Configuration values rejected: ' + $rejectedText)
         }
 
+        # D38: the Start menu shortcut is product upkeep, not cleanup, so a Maintenance run
+        # repairs it in report-only mode too (and when the engine is off), never under -WhatIf
+        # and never with the Configuration test seam (no registry read). Never fatal.
+        if ($Mode -eq 'Maintenance' -and -not $isWhatIf -and -not $Configuration)
+        {
+            try { Write-DLLog -Run $run -Message ('Start menu shortcut: {0}.' -f (Repair-DLStartMenuShortcut)) }
+            catch { Write-DLLog -Run $run -Message ('Start menu shortcut not repaired: {0}' -f $_.Exception.Message) }
+        }
+
         if ([int]$config.General.Enabled -ne 1)
         {
             $result = 'Disabled'

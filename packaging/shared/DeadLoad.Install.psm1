@@ -34,6 +34,11 @@ $script:DLPackageSwitches = @('NoTray', 'ReportOnly', 'InstallAdmxLocally', 'Pur
 $script:DLUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad'
 $script:DLSetupExeName = 'DeadLoad-Setup.exe'
 $script:DLProjectUrl = 'https://github.com/DailenG/DeadLoad'
+# The tray's switch that opens the DeadLoad window (docs/design/ENGINE-UI-CONTRACT.md section 12).
+$script:DLTrayOpenSwitch = '--open'
+$script:DLShortcutDescription = 'Open DeadLoad: free space, cleanup reports and settings.'
+# Task Scheduler's result while a task has not run yet (SCHED_S_TASK_HAS_NOT_RUN).
+$script:DLTaskHasNotRun = 267011
 
 function Test-DLReparsePoint
 {
@@ -524,6 +529,354 @@ function Remove-DLTrayRunKey
     if (-not $PSCmdlet.ShouldProcess(('{0}\{1}' -f $Path, $Name), 'Remove tray start at sign-in')) { return 'WhatIf' }
     Remove-ItemProperty -LiteralPath $Path -Name $Name
     return 'Removed'
+}
+
+function Get-DLStartMenuShortcutPath
+{
+    # The all-users Start menu (%ProgramData%\Microsoft\Windows\Start Menu\Programs): only
+    # administrators and SYSTEM can write there.
+    return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad.lnk')
+}
+
+function Set-DLStartMenuShortcut
+{
+    <#
+        .SYNOPSIS
+            Creates or repairs the Start menu shortcut "DeadLoad": the tray exe with --open (opens
+            the DeadLoad window, starting the tray when it is not running), its icon, the tray
+            folder as working directory.
+
+        .DESCRIPTION
+            Recreated when missing or when its target, arguments or icon differ; left alone
+            otherwise. Written under a temporary name in the same folder and renamed into place,
+            so a half-written shortcut never appears. Refuses a folder or shortcut that is a
+            reparse point. The engine's Maintenance run keeps the same shortcut in repair
+            (Repair-DLStartMenuShortcut in the engine).
+
+        .OUTPUTS
+            Created, Repaired, Current or WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [Parameter(Mandatory)] [string]$InstallPath,
+        [string]$Path = (Get-DLStartMenuShortcutPath)
+    )
+
+    $trayFolder = Join-Path $InstallPath 'tray'
+    $exe = Join-Path $trayFolder 'DeadLoadTray.exe'
+    $icon = '{0},0' -f $exe
+    $folder = Split-Path -Path $Path -Parent
+    if ([System.IO.Directory]::Exists($folder) -and (Test-DLReparsePoint -Item (Get-Item -LiteralPath $folder -Force)))
+    {
+        throw ('Refused: {0} is a reparse point.' -f $folder)
+    }
+    $shell = New-Object -ComObject 'WScript.Shell'
+    try
+    {
+        $mode = 'Created'
+        if ([System.IO.File]::Exists($Path))
+        {
+            if (Test-DLReparsePoint -Item (Get-Item -LiteralPath $Path -Force)) { throw ('Refused: {0} is a reparse point.' -f $Path) }
+            $current = $shell.CreateShortcut($Path)
+            $same = [string]::Equals([string]$current.TargetPath, $exe, [System.StringComparison]::OrdinalIgnoreCase) -and
+                [string]::Equals([string]$current.Arguments, $script:DLTrayOpenSwitch, [System.StringComparison]::OrdinalIgnoreCase) -and
+                [string]::Equals([string]$current.IconLocation, $icon, [System.StringComparison]::OrdinalIgnoreCase)
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($current)
+            if ($same) { return 'Current' }
+            $mode = 'Repaired'
+        }
+        if (-not $PSCmdlet.ShouldProcess($Path, 'Write the DeadLoad Start menu shortcut')) { return 'WhatIf' }
+        if (-not [System.IO.Directory]::Exists($folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
+        # WScript.Shell saves only names that end in .lnk.
+        $temporary = Join-Path $folder ('DeadLoad.{0}.tmp.lnk' -f [guid]::NewGuid().ToString('N'))
+        try
+        {
+            $link = $shell.CreateShortcut($temporary)
+            $link.TargetPath = $exe
+            $link.Arguments = $script:DLTrayOpenSwitch
+            $link.IconLocation = $icon
+            $link.WorkingDirectory = $trayFolder
+            $link.Description = $script:DLShortcutDescription
+            $link.Save()
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($link)
+            # [NullString]: PowerShell would pass $null as an empty path, which Replace refuses.
+            if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+            else { [System.IO.File]::Move($temporary, $Path) }
+        }
+        finally
+        {
+            if ([System.IO.File]::Exists($temporary)) { [System.IO.File]::Delete($temporary) }
+        }
+        return $mode
+    }
+    finally
+    {
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+    }
+}
+
+function Remove-DLStartMenuShortcut
+{
+    <#
+        .OUTPUTS
+            Removed, Absent, Refused (a reparse point is never deleted) or WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([string]$Path = (Get-DLStartMenuShortcutPath))
+
+    if (-not [System.IO.File]::Exists($Path)) { return 'Absent' }
+    if (Test-DLReparsePoint -Item (Get-Item -LiteralPath $Path -Force)) { return 'Refused' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the DeadLoad Start menu shortcut')) { return 'WhatIf' }
+    [System.IO.File]::Delete($Path)
+    return 'Removed'
+}
+
+# Terminal Services session lookup for Get-DLConsoleUser (compiled on first use).
+$script:DLSessionsSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace DeadLoadInstall
+{
+    public static class Sessions
+    {
+        [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+        [DllImport("wtsapi32.dll", SetLastError = true)] private static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr info, out int count);
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SessionInfo
+        {
+            public int SessionId;
+            public IntPtr WinStationName;
+            public int State;
+        }
+
+        private const int StateActive = 0;
+        private const int InfoUserName = 5;
+        private const int InfoDomainName = 7;
+
+        // DOMAIN\user signed in to a session, or null.
+        public static string Account(int sessionId)
+        {
+            string user = Query(sessionId, InfoUserName);
+            if (string.IsNullOrEmpty(user)) { return null; }
+            string domain = Query(sessionId, InfoDomainName);
+            return string.IsNullOrEmpty(domain) ? user : domain + "\\" + user;
+        }
+
+        private static string Query(int sessionId, int infoClass)
+        {
+            IntPtr buffer;
+            int bytes;
+            if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, infoClass, out buffer, out bytes)) { return null; }
+            try { return Marshal.PtrToStringUni(buffer); }
+            finally { WTSFreeMemory(buffer); }
+        }
+
+        // The console session when a user is signed in there; else the one active session with
+        // a user when there is exactly one; else -1.
+        public static int Find()
+        {
+            uint console = WTSGetActiveConsoleSessionId();
+            // Nested conditions: the repository's scripts carry no chain operators, embedded C# included.
+            if (console != 0xFFFFFFFF)
+            {
+                if (Account((int)console) != null) { return (int)console; }
+            }
+            IntPtr info;
+            int count;
+            if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out info, out count)) { return -1; }
+            int found = -1;
+            int active = 0;
+            try
+            {
+                int size = Marshal.SizeOf(typeof(SessionInfo));
+                for (int i = 0; i < count; i++)
+                {
+                    var session = (SessionInfo)Marshal.PtrToStructure(new IntPtr(info.ToInt64() + ((long)i * size)), typeof(SessionInfo));
+                    if (session.SessionId == 0) { continue; }
+                    if (session.State != StateActive) { continue; }
+                    if (Account(session.SessionId) == null) { continue; }
+                    active++;
+                    found = session.SessionId;
+                }
+            }
+            finally { WTSFreeMemory(info); }
+            return active == 1 ? found : -1;
+        }
+    }
+}
+'@
+
+function Get-DLConsoleUser
+{
+    <#
+        .SYNOPSIS
+            The user signed in at the console: Name (DOMAIN\user), Sid ($null when the name does
+            not translate) and SessionId; $null when nobody is signed in.
+
+        .DESCRIPTION
+            Without a console user (a virtual machine used over Remote Desktop, Windows Sandbox),
+            the user of the one active session, when exactly one is active; never a pick among
+            several (a Remote Desktop Session Host): nothing is started there.
+    #>
+    [CmdletBinding()]
+    param ()
+
+    if (-not ('DeadLoadInstall.Sessions' -as [type])) { Add-Type -TypeDefinition $script:DLSessionsSource }
+    $sessionId = [DeadLoadInstall.Sessions]::Find()
+    if ($sessionId -lt 0) { return $null }
+    $name = [DeadLoadInstall.Sessions]::Account($sessionId)
+    if (-not $name) { return $null }
+    $sid = $null
+    try { $sid = (New-Object System.Security.Principal.NTAccount $name).Translate([System.Security.Principal.SecurityIdentifier]).Value }
+    catch { Write-Verbose ('{0} does not translate to a SID; the task names the account instead.' -f $name) }
+    return [pscustomobject]@{ Name = $name; Sid = $sid; SessionId = $sessionId }
+}
+
+function Start-DLTrayForUser
+{
+    <#
+        .SYNOPSIS
+            Starts the tray for the user signed in at the console, never elevated: the icon only,
+            or with -OpenWindow the DeadLoad window too (a running tray opens its window).
+
+        .DESCRIPTION
+            The installers run as SYSTEM (RMM, Intune) or as an elevated administrator (a
+            double-click after UAC, an elevated shell); a process they start directly would run
+            as SYSTEM or with the administrator's full token. So the tray is started by a one-time
+            scheduled task for the console user: logon type Interactive (their session, no
+            password stored) and run level Limited (their filtered token when they are an
+            administrator). The task is registered, started, and deleted once its instance runs;
+            deleting a task does not stop the process it started.
+
+            Why not the alternatives: PSAppDeployToolkit's Start-ADTProcessAsUser takes the user's
+            token with WTSQueryUserToken, which needs SeTcbPrivilege (SYSTEM only), so it fails
+            from an elevated administrator and when the approving administrator is not the
+            signed-in user; the Chocolatey package has no toolkit at all. Asking Explorer to start
+            it (the shell's ShellExecute) works only from the signed-in user's own process, never
+            from SYSTEM. The scheduled task works the same from SYSTEM and from any administrator.
+
+            Nobody signed in at the console: nothing is started (the Run value starts the tray at
+            the next sign-in). The tray already running in the user's session: nothing more
+            without -OpenWindow; with it, the new instance hands the request to the running one
+            and exits.
+
+        .OUTPUTS
+            NoUser, AlreadyRunning, Started, OpenRequested (a running tray was asked to open its
+            window), WhatIf. Throws when the task cannot be created or does not start.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [Parameter(Mandatory)] [string]$TrayExe,
+        [switch]$OpenWindow,
+        [psobject]$User = (Get-DLConsoleUser),
+        [int]$TimeoutSeconds = 30
+    )
+
+    if (-not $User) { return 'NoUser' }
+    $running = $false
+    if ($null -ne $User.SessionId)
+    {
+        $running = @(Get-Process -Name ([System.IO.Path]::GetFileNameWithoutExtension($TrayExe)) -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $User.SessionId }).Count -gt 0
+    }
+    if ($running -and -not $OpenWindow) { return 'AlreadyRunning' }
+    if (-not $PSCmdlet.ShouldProcess($User.Name, ('Start {0} in the user''s session' -f $TrayExe))) { return 'WhatIf' }
+
+    $userId = $User.Sid
+    if (-not $userId) { $userId = $User.Name }
+    $arguments = ''
+    if ($OpenWindow) { $arguments = '<Arguments>{0}</Arguments>' -f $script:DLTrayOpenSwitch }
+    $escape = { param([string]$Text) [System.Security.SecurityElement]::Escape($Text) }
+    # InteractiveToken: the user's own session token, no password stored; LeastPrivilege: their
+    # filtered token when they are an administrator. No time limit (the tray runs for the whole
+    # session), on battery too, at normal priority (a task's default, 7, is below normal).
+    $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts the DeadLoad tray once for the signed-in user; deleted right after.</Description></RegistrationInfo>
+  <Principals><Principal id="User"><UserId>$(& $escape $userId)</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="User"><Exec><Command>$(& $escape $TrayExe)</Command>$arguments<WorkingDirectory>$(& $escape (Split-Path -Path $TrayExe -Parent))</WorkingDirectory></Exec></Actions>
+</Task>
+"@
+    # Schedule.Service directly: the ScheduledTasks cmdlets go through CIM and took about a
+    # minute for this in Windows Sandbox.
+    $service = New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    $root = $service.GetFolder('\')
+    $name = 'DeadLoadTrayStart-{0}' -f [guid]::NewGuid().ToString('N')
+    # 6 = create or update; 3 = interactive token.
+    $task = $root.RegisterTask($name, $xml, 6, $userId, $null, 3, $null)
+    try
+    {
+        [void]$task.Run($null)
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+        $started = $false
+        do
+        {
+            Start-Sleep -Milliseconds 250
+            # 4 = running; a start that already ended (the --open hand-off) has a result.
+            $started = ($task.State -eq 4) -or ([int64]$task.LastTaskResult -ne $script:DLTaskHasNotRun)
+        } while (-not $started -and [DateTime]::UtcNow -lt $deadline)
+        if (-not $started) { throw ('The one-time task for {0} did not start within {1} s.' -f $User.Name, $TimeoutSeconds) }
+    }
+    finally
+    {
+        # Deleting the task does not stop the tray it started.
+        try { $root.DeleteTask($name, 0) }
+        catch { Write-Warning ('Could not delete the one-time task \{0}: {1}' -f $name, $_.Exception.Message) }
+    }
+    if ($running) { return 'OpenRequested' }
+    return 'Started'
+}
+
+function Get-DLEffectiveModeText
+{
+    <#
+        .SYNOPSIS
+            How the installed DeadLoad runs, in one sentence fragment for the installers' last
+            line: "runs in report-only mode ..." or "cleans up on its schedule", and whether Group
+            Policy decides it. Reads the effective configuration through the installed engine.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$InstallPath)
+
+    Import-Module (Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1') -Force
+    $trace = @(Get-DeadLoadConfiguration -Trace)
+    $enabled = $trace | Where-Object { $_.Name -eq 'Enabled' } | Select-Object -First 1
+    $reportOnly = $trace | Where-Object { $_.Name -eq 'ReportOnly' } | Select-Object -First 1
+    if ($enabled -and [int]$enabled.Value -ne 1)
+    {
+        $text = 'is turned off: scheduled runs change nothing'
+        $source = $enabled.Source
+    }
+    elseif ($reportOnly -and [int]$reportOnly.Value -eq 1)
+    {
+        $text = 'runs in report-only mode: it measures and reports, and deletes nothing'
+        $source = $reportOnly.Source
+    }
+    else
+    {
+        $text = 'cleans up on its schedule'
+        $source = $(if ($reportOnly) { $reportOnly.Source } else { 'Default' })
+    }
+    # Says who decides it: an administrator sees at once whether a local change would hold.
+    if ([string]$source -like '*Policy') { $text += ' (set by Group Policy)' }
+    elseif ([string]$source -eq 'Local') { $text += ' (set on this computer; Group Policy does not set it)' }
+    else { $text += ' (the default; Group Policy does not set it)' }
+    return $text
 }
 
 function Install-DLAdmx
@@ -1070,12 +1423,18 @@ function Install-DLProduct
               4. event source;
               5. HKLM\SOFTWARE\DeadLoad Version, InstallPath and the ReportOnly option;
               6. tray Run value (a running tray is never stopped: it keeps the old image until
-                 the user signs in again);
+                 the user signs in again) and the all-users Start menu shortcut "DeadLoad"
+                 (created, or repaired when its target, arguments or icon differ);
               7. optional local policy templates;
               8. scheduled tasks, created or replaced by the installed engine;
               9. Apps and features: with -SetupExe the setup copies itself to
                  <InstallPath>\setup and writes the entry; without it an existing entry only
-                 gets the new version (Set-DLUninstallEntry).
+                 gets the new version (Set-DLUninstallEntry);
+             10. the tray started for the user signed in at the console (-StartTray), never
+                 elevated (Start-DLTrayForUser), unless Options.NoTray.
+            The last host line says how DeadLoad now runs (report-only or cleanup on its
+            schedule, and whether Group Policy decides it), so an unattended install that ends
+            in cleanup mode shows it.
             Progress lines go to the host (Write-Host): Chocolatey shows only host output, and
             the setup redirects the information stream into its log. Never touches the content
             of DataPath or HKLM\SOFTWARE\Policies\DeadLoad.
@@ -1083,9 +1442,15 @@ function Install-DLProduct
         .PARAMETER Options
             Get-DLPackageOptions output (NoTray, ReportOnly, InstallAdmxLocally, PurgeData).
 
+        .PARAMETER StartTray
+            None (default), Icon (start the tray if it is not running: silent installs and
+            Chocolatey) or Window (start it and open the DeadLoad window, or have the running
+            tray open it: interactive installs).
+
         .OUTPUTS
             Version, InstallPath, TrayExe ($null when the tray is not installed), UninstallEntry
-            (Written, Updated, Absent).
+            (Written, Updated, Absent), Shortcut, TrayStart (Start-DLTrayForUser's answer,
+            Skipped or Failed), Mode (the sentence fragment of the last line).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param
@@ -1094,7 +1459,8 @@ function Install-DLProduct
         [Parameter(Mandatory)] [psobject]$Options,
         [string]$InstallPath = (Join-Path $env:ProgramFiles 'DeadLoad'),
         [string]$DataPath = (Join-Path $env:ProgramData 'DeadLoad'),
-        [string]$SetupExe
+        [string]$SetupExe,
+        [ValidateSet('None', 'Icon', 'Window')] [string]$StartTray = 'None'
     )
 
     # A 32-bit host on 64-bit Windows would write the WOW6432Node registry view and the x86
@@ -1151,7 +1517,7 @@ function Install-DLProduct
     if ($Options.ReportOnly -eq $true) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
     elseif ($Options.ReportOnly -eq $false) { Write-Host 'Local ReportOnly value cleared in HKLM\SOFTWARE\DeadLoad (policy, if set, still applies).' }
 
-    # 6. Tray at sign-in.
+    # 6. Tray at sign-in and the Start menu shortcut.
     $trayExe = Join-Path $InstallPath 'tray\DeadLoadTray.exe'
     $trayInstalled = [System.IO.File]::Exists($trayExe)
     if ($Options.NoTray)
@@ -1165,6 +1531,18 @@ function Install-DLProduct
     else
     {
         Write-Warning ('{0} is not in this package; the tray is not started at sign-in.' -f $trayExe)
+    }
+    # The Start menu entry opens the window whatever /NoTray says: it is the user's own request.
+    $shortcut = 'Skipped'
+    if ($trayInstalled)
+    {
+        try { $shortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Confirm:$false }
+        catch
+        {
+            $shortcut = 'Failed'
+            Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+        }
+        Write-Host ('Start menu shortcut {0}: {1}' -f (Get-DLStartMenuShortcutPath), $shortcut)
     }
 
     # 7. Optional local policy templates (domains normally use the central store).
@@ -1193,10 +1571,35 @@ function Install-DLProduct
     }
     if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
 
-    Write-Host ('DeadLoad {0} installed in {1}.' -f $version, $InstallPath)
+    # 10. The tray for the signed-in user. Not fatal: the Run value starts it at the next sign-in.
+    $trayStart = 'Skipped'
+    if ($StartTray -ne 'None' -and $trayInstalled -and -not $Options.NoTray)
+    {
+        try
+        {
+            $trayStart = Start-DLTrayForUser -TrayExe $trayExe -OpenWindow:($StartTray -eq 'Window') -Confirm:$false
+            $said = @{
+                NoUser = 'nobody is signed in at the console; it starts at the next sign-in'
+                AlreadyRunning = 'already running for the signed-in user'
+                Started = 'started for the signed-in user'
+                OpenRequested = 'already running; asked it to open the DeadLoad window'
+            }
+            Write-Host ('Tray: {0}.' -f $said[[string]$trayStart])
+        }
+        catch
+        {
+            $trayStart = 'Failed'
+            Write-Warning ('The tray could not be started for the signed-in user; it starts at the next sign-in: {0}' -f $_.Exception.Message)
+        }
+    }
+
+    $mode = 'is installed'
+    try { $mode = Get-DLEffectiveModeText -InstallPath $InstallPath }
+    catch { Write-Warning ('The effective mode could not be read: {0}' -f $_.Exception.Message) }
+    Write-Host ('DeadLoad {0} installed in {1} and {2}.' -f $version, $InstallPath, $mode)
     $installedTray = $null
     if ($trayInstalled) { $installedTray = $trayExe }
-    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry }
+    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry; Shortcut = $shortcut; TrayStart = $trayStart; Mode = $mode }
 }
 
 function Uninstall-DLProduct
@@ -1207,11 +1610,12 @@ function Uninstall-DLProduct
 
         .DESCRIPTION
             Removes the scheduled tasks (first, so no run starts while files go), the tray Run
-            value, the event source, the setup copy, the program folder, the Apps and features
-            entry and the package's local registry values. DataPath (reports, logs) and any other
-            local settings stay unless Options.PurgeData. HKLM\SOFTWARE\Policies\DeadLoad belongs
-            to Group Policy and is never touched. A tray still running in a user session holds its
-            exe open; it is never stopped here (that would interrupt the user): the rest goes and
+            value, the Start menu shortcut, the event source, the setup copy, the program folder,
+            the Apps and features entry and the package's local registry values. DataPath (reports,
+            logs) and any other local settings stay unless Options.PurgeData.
+            HKLM\SOFTWARE\Policies\DeadLoad belongs to Group Policy and is never touched. A tray
+            still running in a user session holds its exe open; it is never stopped here (that
+            would interrupt the user): the rest goes and
             the leftover is reported.
 
         .OUTPUTS
@@ -1245,6 +1649,7 @@ function Uninstall-DLProduct
     }
 
     Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
+    Write-Host ('Start menu shortcut: {0}' -f (Remove-DLStartMenuShortcut -Confirm:$false))
     Write-Host ('Event source DeadLoad: {0}' -f (Unregister-DLEventSource -Confirm:$false))
 
     $setupResult = Remove-DLSetupCopy -Path (Join-Path $InstallPath 'setup') -Confirm:$false
@@ -1277,7 +1682,8 @@ function Uninstall-DLProduct
 
 Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-DLProductTree, Copy-DLTree, Install-DLPayload,
     Set-DLDataAcl, Register-DLEventSource, Unregister-DLEventSource, Set-DLLocalRegistry, Remove-DLLocalRegistry,
-    Set-DLTrayRunKey, Remove-DLTrayRunKey, Install-DLAdmx, Find-DLLegacyInstall, Uninstall-DLLegacyMsi,
+    Set-DLTrayRunKey, Remove-DLTrayRunKey, Get-DLStartMenuShortcutPath, Set-DLStartMenuShortcut, Remove-DLStartMenuShortcut,
+    Get-DLConsoleUser, Start-DLTrayForUser, Get-DLEffectiveModeText, Install-DLAdmx, Find-DLLegacyInstall, Uninstall-DLLegacyMsi,
     Remove-DLLegacyFolder, Get-DLLegacyTask, Remove-DLLegacyTask, Find-DLLegacyChocolateyPackage,
     Remove-DLLegacyChocolateyPackage, Set-DLUninstallEntry, Remove-DLUninstallEntry, Install-DLSetupCopy,
     Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct

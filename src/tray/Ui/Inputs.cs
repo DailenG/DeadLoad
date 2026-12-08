@@ -435,7 +435,7 @@ namespace DeadLoad.Tray.Ui
             var track = new Rectangle(Bleed, top + Math.Max(0, (Label.TitleLineHeight - ThemeManager.S(SwitchHeight)) / 2), ThemeManager.S(SwitchWidth), ThemeManager.S(SwitchHeight));
             PaintSwitch(g, track, isOn, Locked);
             Label.Paint(g, TextLeft, top, Math.Max(1, Width - TextLeft - Bleed), BackColor);
-            if (Focused)
+            if (FocusCues.Show(this))
             {
                 Draw.Smooth(g);
                 Draw.FocusRing(g, new Rectangle(Bleed, Bleed, Width - (Bleed * 2), Height - (Bleed * 2)), ThemeManager.S(ThemeTokens.RadiusControl));
@@ -683,7 +683,7 @@ namespace DeadLoad.Tray.Ui
                 }
             }
             Label.Paint(g, TextLeft, top, Math.Max(1, Width - TextLeft - Bleed), BackColor);
-            if (Focused)
+            if (FocusCues.Show(this))
             {
                 Draw.FocusRing(g, new Rectangle(Bleed, Bleed, Width - (Bleed * 2), Height - (Bleed * 2)), ThemeManager.S(ThemeTokens.RadiusControl));
             }
@@ -870,7 +870,7 @@ namespace DeadLoad.Tray.Ui
                 var area = new Rectangle(frame.Right - SuffixWidth - ThemeManager.S(4), frame.Y, SuffixWidth, frame.Height);
                 TextRenderer.DrawText(g, suffix, suffixFont, area, p.TextSecondary, Fill, Draw.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
             }
-            if (box.Focused) { Draw.FocusRing(g, frame, radius); }
+            if (FocusCues.Show(box)) { Draw.FocusRing(g, frame, radius); }
         }
     }
 
@@ -1072,7 +1072,7 @@ namespace DeadLoad.Tray.Ui
                 x += icon + ThemeManager.S(3);
             }
             TextRenderer.DrawText(g, label, font, new Rectangle(x, body.Y, body.Right - x, body.Height), text, fill, Draw.SingleLine | TextFormatFlags.VerticalCenter);
-            if (Focused) { Draw.FocusRing(g, body, radius); }
+            if (FocusCues.Show(this)) { Draw.FocusRing(g, body, radius); }
         }
 
         protected override AccessibleObject CreateAccessibilityInstance()

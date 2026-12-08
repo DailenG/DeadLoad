@@ -84,15 +84,21 @@ namespace DeadLoad.Tray.Ui
             int inner = Math.Max(0, width - Padding.Horizontal);
             int y = Padding.Top;
             bool first = true;
+            int previousBleed = 0;
             for (int i = 0; i < Controls.Count; i++)
             {
                 Control child = Controls[i];
-                if (!first) { y += Spacing; }
-                first = false;
-                // A bleeding child (a button bar) extends past the content edge by the focus ring
-                // room its buttons reserve, so the button bodies line up with the text.
+                // A bleeding child (a button bar, a toggle row) extends past the content edge by
+                // the focus ring room it reserves, so its body lines up with the text.
                 var bleeding = child as IBleed;
                 int bleed = bleeding == null ? 0 : bleeding.Bleed;
+                if (!first)
+                {
+                    // Siblings must not overlap where a ring is drawn: the one above (earlier,
+                    // so higher in z-order) would paint over the ring's top edge.
+                    y += bleed > 0 ? Math.Max(Spacing, previousBleed + bleed) : Spacing;
+                }
+                first = false;
                 int w = Math.Max(0, inner - child.Margin.Horizontal + (bleed * 2));
                 int h = PreferredHeight(child, w);
                 if (apply)
@@ -102,6 +108,7 @@ namespace DeadLoad.Tray.Ui
                     if (child is StackPanel || child is CategoryRow) { child.PerformLayout(); }
                 }
                 y += Math.Max(0, h - (bleed * 2)) + child.Margin.Vertical;
+                previousBleed = bleed;
             }
             return y + Padding.Bottom;
         }
@@ -304,7 +311,7 @@ namespace DeadLoad.Tray.Ui
 
         protected override bool ShowFocusCues
         {
-            get { return true; }
+            get { return FocusCues.Visible; }
         }
 
         public override Size GetPreferredSize(Size proposedSize)
@@ -362,7 +369,7 @@ namespace DeadLoad.Tray.Ui
             else { Draw.FillRounded(g, body, radius, fill, border); }
             TextRenderer.DrawText(g, Text, Font, body, text, fill,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            if (Focused && Enabled) { Draw.FocusRing(g, body, radius); }
+            if (FocusCues.Show(this) && Enabled) { Draw.FocusRing(g, body, radius); }
         }
     }
 

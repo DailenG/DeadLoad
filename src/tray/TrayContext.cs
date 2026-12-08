@@ -2,8 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 using DeadLoad.Tray.Ui;
+using Timer = System.Windows.Forms.Timer;
 
 namespace DeadLoad.Tray
 {
@@ -37,11 +39,16 @@ namespace DeadLoad.Tray
         private MainWindow window;
         private bool cleanTempRunning;
         private bool collectLogsRunning;
+        private readonly SynchronizationContext uiContext;
+        private readonly RegisteredWaitHandle openWait;
 
-        public TrayContext(TraySettings initialSettings)
+        /// <param name="openSignal">Set by a second start with --open (Program): opens the window.</param>
+        /// <param name="openNow">Started with --open: the window opens once the message loop runs.</param>
+        public TrayContext(TraySettings initialSettings, EventWaitHandle openSignal, bool openNow)
         {
             settings = initialSettings;
             state = TrayState.Load(TrayPaths.TrayStateFile);
+            uiContext = SynchronizationContext.Current;
 
             menu = new ContextMenuStrip();
             openItem = new ToolStripMenuItem("Open DeadLoad", null, (sender, args) => OpenWindow(PageId.Cleanup));
@@ -85,6 +92,12 @@ namespace DeadLoad.Tray
             // message loop runs, would be lost, so the first pass skips the policy reload.
             ApplyMenuPolicy();
             Refresh();
+
+            // The wait runs on a pool thread; the window is opened on the UI thread.
+            openWait = ThreadPool.RegisterWaitForSingleObject(openSignal,
+                (stateObject, timedOut) => uiContext.Post(unused => OpenWindow(PageId.Cleanup), null),
+                null, Timeout.Infinite, false);
+            if (openNow) { uiContext.Post(unused => OpenWindow(PageId.Cleanup), null); }
         }
 
         private static Icon LoadIcon()
@@ -366,6 +379,7 @@ namespace DeadLoad.Tray
         protected override void ExitThreadCore()
         {
             timer.Stop();
+            openWait.Unregister(null);
             // Hide first, or the icon lingers in the notification area until the mouse passes over it.
             icon.Visible = false;
             // Dispose, not Close: closing a window with a cleanup running only hides it.

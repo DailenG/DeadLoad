@@ -34,7 +34,8 @@ Auto, Interactive, NonInteractive or Silent.
 interactive install asks, anything else leaves the local value alone.
 
 .PARAMETER NoTray
-Do not start the tray at sign-in.
+Do not start the tray now or at sign-in. Without it, an install or repair starts the tray for the
+signed-in user (never elevated; a double-click also opens the DeadLoad window).
 
 .PARAMETER InstallAdmxLocally
 Copy the policy templates into %SystemRoot%\PolicyDefinitions.

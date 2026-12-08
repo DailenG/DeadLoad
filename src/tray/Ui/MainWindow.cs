@@ -263,6 +263,7 @@ namespace DeadLoad.Tray.Ui
         public MainWindow(IWindowBackend backend, int? fixedDpi)
         {
             this.backend = backend;
+            FocusCues.Install();
             sample = backend.IsSample;
             dpi = fixedDpi.HasValue ? fixedDpi.Value : DeviceDpi;
             mode = ThemeManager.Detect();
@@ -461,7 +462,7 @@ namespace DeadLoad.Tray.Ui
         {
             base.OnHandleCreated(e);
             NativeMethods.SetDarkTitleBar(Handle, ThemeManager.Palette.IsDark);
-            NativeMethods.ShowFocusCues(this);
+            FocusCues.Apply(this);
             if (!sample && DeviceDpi != dpi)
             {
                 // Created on a monitor whose DPI differs from the one the view was built for.
@@ -475,7 +476,7 @@ namespace DeadLoad.Tray.Ui
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            NativeMethods.ShowFocusCues(this);
+            FocusCues.Apply(this);
             rail.Focus();
         }
 

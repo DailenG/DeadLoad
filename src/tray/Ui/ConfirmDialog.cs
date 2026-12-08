@@ -69,7 +69,7 @@ namespace DeadLoad.Tray.Ui
         {
             base.OnHandleCreated(e);
             NativeMethods.SetDarkTitleBar(Handle, ThemeManager.Palette.IsDark);
-            NativeMethods.ShowFocusCues(this);
+            FocusCues.Apply(this);
         }
 
         protected override void OnShown(EventArgs e)

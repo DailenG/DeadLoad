@@ -4,8 +4,9 @@
 
     .DESCRIPTION
         The uninstall sequence lives in DeadLoad.Install.psm1 (Uninstall-DLProduct), shared with
-        the setup EXE: it removes the scheduled tasks, the tray Run value, the event source, the
-        program folder, an Apps and features entry the setup EXE wrote, and the package's local
+        the setup EXE: it removes the scheduled tasks, the tray Run value, the Start menu
+        shortcut, the event source, the program folder, an Apps and features entry the setup EXE
+        wrote, and the package's local
         registry values. %ProgramData%\DeadLoad (reports, logs) and any other local settings stay
         unless /PurgeData is given. HKLM\SOFTWARE\Policies\DeadLoad belongs to Group Policy and is
         never touched.

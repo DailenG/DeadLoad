@@ -12,7 +12,8 @@
         out\sandbox\<stamp>\in, writes a .wsb that maps it read-only and maps
         out\sandbox\<stamp>\out writable, and opens the sandbox. Inside,
         Invoke-DeadLoadSandboxAcceptance.ps1 runs at logon and writes results.json, summary.txt
-        and DONE to the out folder. Closing the sandbox discards it.
+        and DONE to the out folder. The launcher waits for DONE, then closes the sandbox (which
+        discards it) unless -KeepOpen is given, and returns the counts from summary.txt.
 
     .PARAMETER Package
         The package to install first. Default: out\deadload.<ModuleVersion>.nupkg.
@@ -29,6 +30,12 @@
     .PARAMETER LegacyMsi
         The Get-FreeSpace 1.3.5.0 MSI to install before DeadLoad, so the legacy retirement runs
         against the real product. Without it the run seeds a stand-in folder.
+
+    .PARAMETER TimeoutMinutes
+        How long to wait for DONE before giving up (and closing the sandbox). Default 90.
+
+    .PARAMETER KeepOpen
+        Leave the sandbox running after the run, for inspection. Close its window when done.
 #>
 [CmdletBinding()]
 param
@@ -37,8 +44,32 @@ param
     [string]$Setup,
     [string]$LegacyMsi,
     [switch]$NoSign,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [int]$TimeoutMinutes = 90,
+    [switch]$KeepOpen
 )
+
+function Get-DLSandboxProcess
+{
+    # A sandbox is running while its VM or session exists. WindowsSandboxServer.exe can linger
+    # alone after a sandbox closed and does not block a new one.
+    Get-Process -Name 'WindowsSandbox', 'WindowsSandboxClient', 'WindowsSandboxRemoteSession', 'vmmemWindowsSandbox' -ErrorAction SilentlyContinue
+}
+
+function Stop-DLSandbox
+{
+    # Closing the window does not free the single sandbox slot at once: stop the session
+    # processes, then wait for the VM memory process to exit. Needs no elevation.
+    Get-Process -Name 'WindowsSandboxRemoteSession', 'WindowsSandboxServer', 'WindowsSandboxClient', 'WindowsSandbox' -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 36; $i++)
+    {
+        if (-not (Get-Process -Name 'vmmemWindowsSandbox' -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Seconds 5
+    }
+    Write-Warning 'The Windows Sandbox VM (vmmemWindowsSandbox) is still shutting down after 3 minutes.'
+    return $false
+}
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -56,6 +87,7 @@ $chocolatey = Join-Path $env:ProgramData 'chocolatey\lib\chocolatey\chocolatey.n
 if (-not (Test-Path -LiteralPath $chocolatey)) { throw ('{0} not found: Chocolatey must be installed on the host.' -f $chocolatey) }
 $sandbox = Join-Path $env:SystemRoot 'System32\WindowsSandbox.exe'
 if (-not $NoLaunch -and -not (Test-Path -LiteralPath $sandbox)) { throw 'Windows Sandbox is not enabled on this machine.' }
+if (-not $NoLaunch -and @(Get-DLSandboxProcess).Count -gt 0) { throw 'A Windows Sandbox is already running; only one can run at a time. Close it first.' }
 
 $run = Join-Path $repo ('out\sandbox\{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $in = Join-Path $run 'in'
@@ -130,5 +162,33 @@ $wsbPath = Join-Path $run 'DeadLoad.wsb'
 [IO.File]::WriteAllText($wsbPath, $wsb, (New-Object Text.UTF8Encoding($false)))
 
 Write-Host ('Install {0}, upgrade {1}; run folder {2}' -f $version, $upgrade, $run)
-if (-not $NoLaunch) { Start-Process -FilePath $sandbox -ArgumentList ('"{0}"' -f $wsbPath) }
-[pscustomobject]@{ RunPath = $run; Results = $out; InstallVersion = [string]$version; UpgradeVersion = $upgrade; Wsb = $wsbPath }
+if ($NoLaunch)
+{
+    return [pscustomobject]@{ RunPath = $run; Results = $out; InstallVersion = [string]$version; UpgradeVersion = $upgrade; Wsb = $wsbPath }
+}
+Start-Process -FilePath $sandbox -ArgumentList ('"{0}"' -f $wsbPath)
+
+$done = Join-Path $out 'DONE'
+$deadline = (Get-Date).AddMinutes($TimeoutMinutes)
+while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 15 }
+$finished = Test-Path -LiteralPath $done
+if (-not $finished) { Write-Warning ('The run did not finish within {0} minutes. Partial results: {1}' -f $TimeoutMinutes, $out) }
+
+$closed = $null
+if ($KeepOpen) { Write-Host 'Sandbox left open (-KeepOpen); close its window when done (everything inside is discarded).' }
+else { $closed = Stop-DLSandbox }
+
+$summaryPath = Join-Path $out 'summary.txt'
+$counts = $null
+if (Test-Path -LiteralPath $summaryPath)
+{
+    $summary = @(Get-Content -LiteralPath $summaryPath)
+    $summary | ForEach-Object { Write-Host $_ }
+    if ($summary.Count -gt 0 -and $summary[0] -match '(\d+) checks, (\d+) passed, (\d+) failed') { $counts = $Matches }
+}
+[pscustomobject]@{
+    RunPath = $run; Results = $out; Summary = $summaryPath; InstallVersion = [string]$version; UpgradeVersion = $upgrade; Wsb = $wsbPath
+    Finished = $finished; Checks = $(if ($counts) { [int]$counts[1] } else { $null })
+    Passed = $(if ($counts) { [int]$counts[2] } else { $null }); Failed = $(if ($counts) { [int]$counts[3] } else { $null })
+    SandboxClosed = $closed
+}

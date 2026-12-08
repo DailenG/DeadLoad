@@ -174,7 +174,7 @@ namespace DeadLoad.Tray.Ui
                 Draw.Icon(g, items[i].Glyph, new Rectangle(bounds.X + ThemeManager.S(12), bounds.Y + ((bounds.Height - icon) / 2), icon, icon), fore);
                 var text = new Rectangle(bounds.X + ThemeManager.S(40), bounds.Y, bounds.Width - ThemeManager.S(48), bounds.Height);
                 TextRenderer.DrawText(g, items[i].Text, isSelected ? selectedFont : font, text, fore, back, Draw.SingleLine | TextFormatFlags.VerticalCenter);
-                if (isSelected && Focused)
+                if (isSelected && FocusCues.Show(this))
                 {
                     // The ring sits on the rail color, so it uses the rail text color (white on
                     // navy) rather than the blue it would vanish into.
