@@ -7,7 +7,7 @@ All notable changes to DeadLoad are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-07
+## [0.2.0] - 2026-12-08
 
 The first release. DeadLoad 0.1.0 was never published.
 
