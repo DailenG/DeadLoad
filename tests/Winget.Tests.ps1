@@ -119,6 +119,12 @@ Describe 'winget manifest' {
 
     It 'passes winget validate' -Skip:(-not $script:HasWinget) {
         $output = & winget validate --manifest $script:Out --disable-interactivity 2>&1 | Out-String
-        $LASTEXITCODE | Should -Be 0 -Because $output
+        $exit = $LASTEXITCODE
+        # 0x8A150028 is "succeeded with warnings". A winget older than the manifest schema warns
+        # only that the schema header URL is unknown to it (GitHub runner images lag behind);
+        # every other warning still fails.
+        $warnings = @($output -split "`r?`n" | Where-Object { $_ -match '^Manifest Warning:' })
+        $schemaOnly = $warnings.Count -gt 0 -and @($warnings | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' }).Count -eq 0
+        ($exit -eq 0 -or ($exit -eq -1978335192 -and $schemaOnly)) | Should -BeTrue -Because ('exit {0}: {1}' -f $exit, $output)
     }
 }

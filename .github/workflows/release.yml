@@ -70,8 +70,14 @@ jobs:
           $version = [string](Import-PowerShellDataFile -Path src/engine/DeadLoad/DeadLoad.psd1).ModuleVersion
           & ./build/New-DeadLoadWingetManifest.ps1 -InstallerPath "out/DeadLoad-$version-Setup.exe" -OutputPath out/winget
           if (Get-Command -Name winget -CommandType Application -ErrorAction SilentlyContinue) {
-            winget validate --manifest out/winget --disable-interactivity
-            if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit code $LASTEXITCODE" }
+            $output = winget validate --manifest out/winget --disable-interactivity 2>&1 | Out-String
+            $exit = $LASTEXITCODE
+            Write-Output $output
+            # 0x8A150028 = succeeded with warnings; an older winget than the schema only warns
+            # that the schema header URL is unknown to it. Any other warning fails.
+            $warnings = @($output -split "`r?`n" | Where-Object { $_ -match '^Manifest Warning:' })
+            $schemaOnly = $warnings.Count -gt 0 -and @($warnings | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' }).Count -eq 0
+            if (-not ($exit -eq 0 -or ($exit -eq -1978335192 -and $schemaOnly))) { throw "winget validate failed with exit code $exit" }
           }
           else { Write-Output '::notice::winget is not on this runner image; the manifest was not validated.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
