@@ -7,6 +7,15 @@ All notable changes to DeadLoad are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `DeadLoad-Diagnostic-<version>.exe`: a signed diagnostic you double-click, with no administrator
+  rights or PowerShell command. It checks its own signature before it runs and saves the zip to
+  your Desktop.
+- Start menu entry "DeadLoad diagnostic", created, repaired and removed together with "DeadLoad".
+- Every release includes a winget manifest for the setup EXE (`winget install DeadLoad.DeadLoad`
+  once it is accepted into the winget catalog).
+
 ## [0.2.0] - 2026-12-08
 
 The first release. DeadLoad 0.1.0 was never published.
