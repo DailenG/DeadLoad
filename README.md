@@ -130,7 +130,9 @@ codes, package parameters, upgrade, uninstall and monitoring:
 [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
 [docs/RELEASING.md](docs/RELEASING.md).
 
-To leave report-only later, open DeadLoad from the tray, go to Settings, choose "Clean up on
+Report-only applies to the scheduled cleanup: in report-only mode you can still clean your own
+temp files from the tray icon or the DeadLoad window (Analyze, review, Clean), which never touches
+another user's files or machine-wide folders. To leave report-only later, open DeadLoad from the tray, go to Settings, choose "Clean up on
 schedule" under Mode and select Save Changes (one administrator approval). The same page changes
 the schedule, the disk pressure limits, notifications and which categories run, including AutoCAD
 MOVEBAK backups: turn on "AutoCAD backup files (MOVEBAK folder)", confirm, and optionally list

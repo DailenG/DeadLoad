@@ -185,7 +185,7 @@ function Get-DLReasonText
         'OutsideProfile' { return 'The AutoCAD backup folder is outside the user''s profile; an administrator must list it to include it.' }
         'Unresolved' { return 'The AutoCAD backup folder setting could not be read as a folder.' }
         'NotSelected' { return 'No longer matches the cleanup rule.' }
-        'ReportOnly' { return 'Report-only mode is on, so nothing was deleted.' }
+        'ReportOnly' { return 'A measure-only run: nothing was deleted.' }
         'Budget' { return 'The cleanup reached its time or size limit.' }
         'Failed' { return 'Could not be deleted.' }
         'Restricted' { return 'Only the scheduled maintenance can clean this category.' }

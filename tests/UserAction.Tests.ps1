@@ -530,7 +530,7 @@ Describe 'Invoke-DeadLoadUserAction Analyze and Clean' {
 
     It 'Clean maps Partial and ReportOnly' -ForEach @(
         @{ Engine = 'Partial'; Message = 'skipped' }
-        @{ Engine = 'ReportOnly'; Message = 'Report-only' }
+        @{ Engine = 'ReportOnly'; Message = 'measure-only' }
     ) {
         $run = Invoke-DLUAScript -Sandbox $script:sb -Action Clean -Arguments '-Categories user.temp' -Environment @{ DEADLOAD_STUB_RESULT = $Engine }
 

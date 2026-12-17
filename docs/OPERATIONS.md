@@ -112,7 +112,7 @@ Group Policy decides it.
 | Setup EXE | Chocolatey | Install / upgrade | Uninstall |
 |---|---|---|---|
 | `-NoTray` | `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
-| `-ReportOnly 1` / `-ReportOnly 0` | `/ReportOnly` / `/ReportOnly:0` | 1 sets local `ReportOnly` = 1: scan, plan and report, delete nothing. 0 (Chocolatey also `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is; an interactive setup install asks instead. | - |
+| `-ReportOnly 1` / `-ReportOnly 0` | `/ReportOnly` / `/ReportOnly:0` | 1 sets local `ReportOnly` = 1: the scheduled runs scan, plan and report, and delete nothing (a user's own "Clean my temp files" and reviewed Clean still work; see section 11). 0 (Chocolatey also `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is; an interactive setup install asks instead. | - |
 | `-InstallAdmxLocally` | `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
 | `-PurgeData` | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad` and the whole `HKLM\SOFTWARE\DeadLoad` key. |
 
@@ -469,6 +469,12 @@ Get-DeadLoadCategory | Format-Table
 re-apply the scheduled tasks at once on an installed machine, and the command says so; the next
 run's own re-apply stays as a repair. Without the tasks (a development copy) the value is only
 written.
+
+**Report-only and the users' own cleanup.** `ReportOnly` = 1 (local or policy) stops the scheduled
+and requested SYSTEM runs from changing anything. It does not stop a signed-in user from deleting
+their own old temp files ("Clean my temp files") or the items they reviewed in the DeadLoad window:
+those runs act only in the user's own profile, with the user's own rights. To turn those off too, set
+`Tray\AllowCleanTemp` = 0 (ARCHITECTURE D39).
 
 **Policy wins.** When Group Policy sets the same setting, the local value is still saved, but a
 warning says policy wins and shows the effective value; the local value applies only once the

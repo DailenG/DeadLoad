@@ -17,8 +17,11 @@ function Invoke-DeadLoad
             newer items. -ReviewedItem limits acting to the reviewed items (the intersection).
 
             Report-only (policy or -ReportOnly) and -WhatIf produce the full plan and change
-            nothing. Prose goes to the verbose stream and the run log; the output stream
-            carries only the summary.
+            nothing. The ReportOnly setting governs the machine modes only (D39): a User run is
+            the signed-in user deleting their own files on request, in their own profile, with
+            their own rights, so only -ReportOnly (Analyze) or -WhatIf makes it plan only. Prose
+            goes to the verbose stream and the run log; the output stream carries only the
+            summary.
 
             One run at a time (ENG-09): machine modes share one run lock per machine, a User
             run takes its user's own lock. A run that finds its lock held does not wait: it
@@ -103,7 +106,11 @@ function Invoke-DeadLoad
         else { $config = Get-DLConfiguration }
         if ($ReviewedItem -and -not $review) { throw 'ReviewedItem applies only to a User run with Category.' }
 
-        $effectiveReportOnly = ([bool]$ReportOnly -or [int]$config.General.ReportOnly -eq 1)
+        # D39: the machine's report-only setting is for the scheduled SYSTEM maintenance. The
+        # user's own request (Clean my temp files, the reviewed Clean) is not blocked by it;
+        # Tray.AllowCleanTemp is the switch that stops users cleaning their own files.
+        $machineReportOnly = ([int]$config.General.ReportOnly -eq 1)
+        $effectiveReportOnly = ([bool]$ReportOnly -or ($machineReportOnly -and $Mode -ne 'User'))
         $run = New-DLRunContext -Configuration $config -Mode $Mode -DataRoot $DataRoot -ReportOnly $effectiveReportOnly -WhatIf $isWhatIf
         # User runs log to the user's own file only: the machine's Application log (and the RMM
         # alerts on it) describes SYSTEM runs; the tray's entry point writes event 4001.
@@ -115,6 +122,7 @@ function Invoke-DeadLoad
 
         Write-DLEvent -Run $run -Id 1000 -Message ('DeadLoad {0} run started: mode {1}, report-only {2}, what-if {3}.' -f $script:DLVersion, $Mode, $effectiveReportOnly, $isWhatIf)
         if ($lockState.Abandoned) { Write-DLLog -Run $run -Message ('Run lock {0} was abandoned: the run holding it ended without releasing it (killed or crashed). Lock taken.' -f $lockState.Name) }
+        if ($Mode -eq 'User' -and $machineReportOnly -and -not $effectiveReportOnly) { Write-DLLog -Run $run -Message 'Report-only mode is on for the scheduled maintenance; this run was started by the user for their own profile, so it acts (D39).' }
         Register-DLInterruptedRun -Run $run
 
         $integrity = Test-DLIntegrity -ModuleRoot $script:DLModuleRoot
@@ -198,6 +206,9 @@ function Invoke-DeadLoad
             elseif ($Mode -eq 'User')
             {
                 if (-not $definition.UserAction) { continue }
+                # A user-started run acts only inside the user's own profile, whatever a
+                # definition's UserAction flag says: machine-wide paths belong to SYSTEM runs.
+                if ($definition.Scope -ne 'User') { continue }
                 # D25: a Restricted category (or one without a tier) never takes part in a
                 # user-started cleanup, whatever its UserAction flag says.
                 if ([string]$definition.Risk -ne 'Routine' -and [string]$definition.Risk -ne 'Review') { continue }

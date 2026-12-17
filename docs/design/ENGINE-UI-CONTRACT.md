@@ -59,7 +59,7 @@ The object has a fixed set of properties per action; every property is always pr
 |---|---|---|---|
 | `Success` | Scan complete. | Every reviewed item of the named categories was deleted (or there was nothing to delete). | Show results / Complete. |
 | `Partial` | The scan stopped early (time or item budget); the list is what was found so far. | Some reviewed items were deleted, some skipped or failed; `last-cleanup.json` lists each with its reason. | Show Complete with the skipped list. |
-| `ReportOnly` | n/a | Report-only mode is on by policy; nothing was deleted, every item is in `skipped` with reason `ReportOnly`. | Explain; Analyze already said so (`reportOnly: true`). |
+| `ReportOnly` | n/a | The cleanup ran under `-WhatIf` (a test or a script; the tray never passes it): nothing was deleted, every item is in `skipped` with reason `ReportOnly`. The machine's report-only setting does not cause it (ARCHITECTURE D39). | Explain that nothing was removed. |
 | `Refused` | n/a | The request was refused as a whole (exit 2). | Show `Message`; offer Analyze again. |
 | `Disabled` | Either policy turned the action off (`Tray.AllowCleanTemp` 0: `Path` null, nothing written), or the engine is off (`General.Enabled` 0: `analysis.json` written with `result: Disabled` and no items). | Same two cases; nothing deleted. | Show `Message`; hide Analyze and Clean while policy says off. |
 | `Failed` | The engine run failed; `analysis.json` still describes the categories, with no items. | The run failed; `last-cleanup.json` lists what was deleted before it failed. | Show `Message`; offer Analyze again; Details shows the report. |
@@ -93,7 +93,7 @@ when a field changes meaning or is removed.
 | `analysisId` | string | Pass it to Clean as `-AnalysisId`. Also the engine run id (`runs\<id>.json`). |
 | `createdUtc` | string | ISO 8601 UTC end of the scan. |
 | `result`, `reason` | string | As stdout `Result`; `reason` is the engine's reason text or null. |
-| `reportOnly` | bool | Policy report-only mode: Clean will delete nothing. Disable Clean and say why. |
+| `reportOnly` | bool | Clean will delete nothing. Always `false` since 0.3: the machine's report-only setting governs the scheduled runs, not the user's own Clean (ARCHITECTURE D39). Kept for older readers. |
 | `volume` | object or null | `drive`, `sizeBytes`, `freeBytes` of the system volume at scan time (for the capacity bar; state the denominator). |
 | `totals` | object | `itemCount`, `estimatedBytes` (every available category), `selectedItemCount`, `selectedBytes` (the Routine categories, which start checked). |
 | `categories` | array | One entry per enabled category of the user's own profile, in engine order. Machine-wide and disabled categories are not listed (machine-wide ones come from the last SYSTEM report, read-only). |
@@ -485,7 +485,7 @@ No claim of reversibility: deleted files are not in the Recycle Bin.
 | `ProtectNewest` | One of the newest of its group, which are kept. |
 | `ProtectedPattern` | A design or project file type, which is never removed. |
 | `Reparse`, `OutsideAnchor` | A link, or a folder that moved: never followed. |
-| `ReportOnly` | Report-only mode: nothing was deleted. |
+| `ReportOnly` | A measure-only (`-WhatIf`) run: nothing was deleted. |
 | `Budget` | The run reached its time, item or size limit. |
 | `Failed` | The delete failed. |
 

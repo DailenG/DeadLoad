@@ -365,18 +365,17 @@ Describe 'User cleanup review: Clean' {
         $cleanup.freedBytes | Should -Be 1500
     }
 
-    It 'deletes nothing in report-only mode and says so' {
-        $temp = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -ModifiedDaysAgo 30
+    It 'deletes the reviewed items while the machine is in report-only mode (D39)' {
+        $temp = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -Bytes 1200 -ModifiedDaysAgo 30
         $config = New-DLTestConfiguration -General @{ ReportOnly = 1 }
         $analysis = Invoke-DLTestAnalysis -Configuration $config
-        $analysis.reportOnly | Should -BeTrue
+        $analysis.reportOnly | Should -BeFalse
 
         $cleanup = Invoke-DLTestCleanup -Category 'user.temp' -Configuration $config
 
-        $cleanup.result | Should -Be 'ReportOnly'
-        $cleanup.freedBytes | Should -Be 0
-        $cleanup.skipped[0].reason | Should -Be 'ReportOnly'
-        Test-Path -LiteralPath $temp.FullName | Should -BeTrue
+        $cleanup.result | Should -Be 'Success'
+        $cleanup.freedBytes | Should -Be 1200
+        Test-Path -LiteralPath $temp.FullName | Should -BeFalse
     }
 
     It 'returns Disabled and deletes nothing when the engine is disabled after Analyze' {
@@ -388,6 +387,85 @@ Describe 'User cleanup review: Clean' {
         $cleanup.result | Should -Be 'Disabled'
         $cleanup.deletedCount | Should -Be 0
         Test-Path -LiteralPath $temp.FullName | Should -BeTrue
+    }
+}
+
+Describe 'Machine report-only and the user''s own cleanup (D39)' {
+    BeforeEach { Set-DLTestEnvironment -Sandbox (New-DLSandbox) }
+    AfterEach { Remove-DLSandbox -Sandbox $script:sb }
+
+    It 'Clean my temp files deletes the user''s old temp files while the machine is report-only' {
+        $old = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -Bytes 2500 -ModifiedDaysAgo 30
+        $young = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'young.tmp') -ModifiedDaysAgo 0.1
+        $bob = New-DLTestFile -Path (Join-Path $script:sb.Bob 'AppData\Local\Temp\bob.tmp') -ModifiedDaysAgo 30
+        $machine = New-DLTestFile -Path (Join-Path $script:sb.WindowsTemp 'machine.tmp') -ModifiedDaysAgo 30
+
+        $summary = @(Invoke-DeadLoad -Mode User -Configuration (New-DLTestConfiguration -General @{ ReportOnly = 1 }) -DataRoot $script:sb.Data -NoEventLog)
+
+        $summary[0].Result | Should -Be 'Success'
+        $summary[0].ReportOnly | Should -BeFalse
+        $summary[0].Totals.FreedBytes | Should -Be 2500
+        Test-Path -LiteralPath $old.FullName | Should -BeFalse
+        Test-Path -LiteralPath $young.FullName | Should -BeTrue
+        Test-Path -LiteralPath $bob.FullName | Should -BeTrue
+        Test-Path -LiteralPath $machine.FullName | Should -BeTrue
+        Get-Content -LiteralPath $summary[0].LogPath -Raw | Should -Match 'started by the user for their own profile'
+    }
+
+    It 'keeps Analyze report-only: it measures and deletes nothing' {
+        $old = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -ModifiedDaysAgo 30
+        $analysis = Invoke-DLTestAnalysis -Configuration (New-DLTestConfiguration -General @{ ReportOnly = 1 })
+        (Get-DLTestCategory -Analysis $analysis -Id 'user.temp').itemCount | Should -Be 1
+        Test-Path -LiteralPath $old.FullName | Should -BeTrue
+    }
+
+    It 'still plans only under -WhatIf' {
+        $old = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -ModifiedDaysAgo 30
+        $summary = @(Invoke-DeadLoad -Mode User -Configuration (New-DLTestConfiguration -General @{ ReportOnly = 1 }) -DataRoot $script:sb.Data -NoEventLog -WhatIf)
+        $summary[0].WhatIf | Should -BeTrue
+        Test-Path -LiteralPath $old.FullName | Should -BeTrue
+    }
+
+    It 'a scheduled <Mode> run under ReportOnly=1 still deletes nothing' -ForEach @(
+        @{ Mode = 'Maintenance' }
+        @{ Mode = 'OnDemand' }
+    ) {
+        $alice = New-DLTestFile -Path (Join-Path (Get-DLAliceTemp) 'old.tmp') -ModifiedDaysAgo 30
+        $bob = New-DLTestFile -Path (Join-Path $script:sb.Bob 'AppData\Local\Temp\bob.tmp') -ModifiedDaysAgo 30
+        $machine = New-DLTestFile -Path (Join-Path $script:sb.WindowsTemp 'machine.tmp') -ModifiedDaysAgo 30
+        $before = (Get-DLTreeState -Path (Join-Path $script:sb.Root 'Users')) + (Get-DLTreeState -Path $script:sb.WindowsTemp)
+        $config = New-DLTestConfiguration -General @{ ReportOnly = 1; OnDemandMode = 'Maintenance' }
+
+        $summary = @(Invoke-DeadLoad -Mode $Mode -Configuration $config -DataRoot $script:sb.Data -NoEventLog)
+
+        $summary[0].ReportOnly | Should -BeTrue
+        $summary[0].Totals.CandidateCount | Should -BeGreaterThan 0
+        $summary[0].Totals.DeletedCount | Should -Be 0
+        $summary[0].Totals.FreedBytes | Should -Be 0
+        foreach ($file in $alice, $bob, $machine) { Test-Path -LiteralPath $file.FullName | Should -BeTrue }
+        ((Get-DLTreeState -Path (Join-Path $script:sb.Root 'Users')) + (Get-DLTreeState -Path $script:sb.WindowsTemp)) | Should -Be $before
+    }
+
+    It 'never reaches a machine-wide category from a user-started run' {
+        $machine = New-DLTestFile -Path (Join-Path $script:sb.WindowsTemp 'machine.tmp') -ModifiedDaysAgo 30
+        $config = New-DLTestConfiguration -General @{ ReportOnly = 1 }
+
+        $review = @(Invoke-DeadLoad -Mode User -Category 'windows.temp' -Configuration $config -DataRoot $script:sb.Data -NoEventLog)
+        $review[0].Result | Should -Be 'Failed'
+        $review[0].Reason | Should -Match 'MachineScope'
+
+        Invoke-DLTestAnalysis -Configuration $config | Out-Null
+        $cleanup = Invoke-DLTestCleanup -Category 'windows.temp' -Configuration $config
+        $cleanup.result | Should -Be 'Refused'
+
+        # A machine-scope definition that claims UserAction is still left to the SYSTEM runs.
+        $definitions = @(
+            @{ Id = 'test.machine'; Risk = 'Routine'; Scope = 'Machine'; Unit = 'File'; Recurse = $false; Guarded = $false; UserAction = $true; Roots = @('{WindowsTemp}'); Settings = @{ Enabled = 1; AgeDays = 7; AgeBasis = 'Modified'; RoutineAction = 'Delete'; MinAgeHours = 0 } }
+        )
+        $clean = @(Invoke-DeadLoad -Mode User -Configuration (New-DLTestConfiguration -Definitions $definitions -General @{ ReportOnly = 1 }) -DataRoot $script:sb.Data -NoEventLog)
+        $clean[0].Result | Should -Be 'Success'
+        @($clean[0].Categories).Count | Should -Be 0
+        Test-Path -LiteralPath $machine.FullName | Should -BeTrue
     }
 }
 

@@ -187,7 +187,9 @@ function Invoke-DeadLoadAnalysis
         createdUtc    = $created
         result        = $result
         reason        = $reason
-        reportOnly    = ([int]$config.General.ReportOnly -eq 1)
+        # "Clean will delete nothing": never since D39 (the machine's report-only setting
+        # governs the scheduled runs, not the user's own Clean). Kept for readers of schema 1.
+        reportOnly    = $false
         volume        = $volume
         totals        = $totals
         categories    = $records.ToArray()

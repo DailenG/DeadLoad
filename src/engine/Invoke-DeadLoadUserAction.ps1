@@ -346,6 +346,9 @@ function Invoke-DLUACleanTemp
     $Result.FreedBytes = $freed
 
     $message = 'Freed {0} from your temp files.' -f (Format-DLUABytes -Bytes $freed)
+    # "Freed 0 bytes" reads like a failure; say why nothing went instead.
+    if ($freed -eq 0 -and $Result.Result -eq 'Success') { $message = 'No temp files were old enough to remove.' }
+    elseif ($freed -eq 0) { $message = 'No temp files were removed.' }
     if ($Result.Result -eq 'Disabled') { $message = 'Cleanup is turned off on this computer.' }
     elseif ($Result.Result -eq 'Failed') { $message = 'Temp cleanup failed.' }
     if ($reason) { $message = '{0} ({1})' -f $message, $reason }
@@ -461,7 +464,7 @@ function Invoke-DLUAClean
     {
         'Refused' { $Result.Result = 'Refused'; $message = 'Nothing was deleted: {0}' -f $cleanup.reason }
         'Disabled' { $Result.Result = 'Disabled'; $message = 'Cleanup is turned off on this computer.' }
-        'ReportOnly' { $Result.Result = 'ReportOnly'; $message = 'Report-only mode is on, so nothing was deleted.' }
+        'ReportOnly' { $Result.Result = 'ReportOnly'; $message = 'This was a measure-only run, so nothing was deleted.' }
         'Failed' { $Result.Result = 'Failed'; $message = 'The cleanup failed after recovering {0}. ({1})' -f $freed, $cleanup.reason }
         'Partial' { $Result.Result = 'Partial'; $message = 'Recovered {0}; {1} item(s) were skipped.' -f $freed, $Result.SkippedCount }
         default { $Result.Result = 'Success'; $message = 'Recovered {0}.' -f $freed }

@@ -82,7 +82,8 @@ window implementation choices, not entries in the ARCHITECTURE decision register
   then Review), then empty offered rows, then unavailable rows. Only checked, offered ids are sent
   to Clean; an id outside `[A-Za-z0-9._-]` is refused before any process starts.
 - **UI-20. Review and Clean.** "Review Cleanup" is the only way to the Clean button and is disabled with
-  nothing selected or in report-only mode. The confirmation text is the brief's sentence with
+  nothing selected (no longer in report-only mode: machine report-only governs the scheduled runs,
+  not the user's own Clean, ARCHITECTURE D39). The confirmation text is the brief's sentence with
   plural handling ("1 selected file across 1 category"); a folder item counts as its measured
   files. Cancel has the focus and is the Escape key; the dialog has no AcceptButton, so Enter
   never cleans unless the Clean button itself has the focus.
