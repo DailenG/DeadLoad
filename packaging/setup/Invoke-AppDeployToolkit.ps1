@@ -23,13 +23,15 @@ value starts the tray at the next sign-in. The last line of every install says w
 runs report-only or cleans up on its schedule, and whether Group Policy decides it.
 
 Interactive runs (and only those):
-  - Install, Repair and Uninstall close a running DeadLoadTray through the close-programs dialog
-    (60 second countdown) before files are replaced or removed.
+  - Install and Repair close a running DeadLoadTray through the close-programs dialog (60 second
+    countdown) before files are replaced.
   - Install without -ReportOnly asks how DeadLoad should start; report-only is the recommended
     choice and the one taken when the question times out (D29: interactive installs choose
     report-only during 0.x).
-Silent runs never stop the tray (a running tray keeps the old image until the user signs in
+Silent installs never stop the tray (a running tray keeps the old image until the user signs in
 again, as with Chocolatey) and, without -ReportOnly, leave the local ReportOnly value as it is.
+Every uninstall, silent or not, asks each running tray (every session) to exit by itself, and
+an interactive one says when files in use are deleted at the next restart (D43).
 
 .PARAMETER DeploymentType
 Install (default), Uninstall or Repair (installs the same payload again, without the question).
@@ -49,7 +51,8 @@ Do not start the tray at sign-in (removes the Run value on upgrade) and do not s
 Copy the ADMX and ADML into %SystemRoot%\PolicyDefinitions.
 
 .PARAMETER PurgeData
-Uninstall only: also remove %ProgramData%\DeadLoad and every local setting.
+Uninstall only: also remove %ProgramData%\DeadLoad, every local setting, each user's
+%LOCALAPPDATA%\DeadLoad and the tray's per-user values of the users signed in (D44).
 
 .PARAMETER SuppressRebootPassThru
 PSADT: suppresses the 3010 return code.
@@ -275,14 +278,21 @@ function Uninstall-ADTDeployment
     )
 
     $adtSession.InstallPhase = "Pre-$($adtSession.DeploymentType)"
-    Close-DLTray
+    # No close-programs dialog: Uninstall-DLProduct asks every running tray, in every session,
+    # to exit by itself (D43), which a countdown would only delay.
     Show-ADTInstallationProgress -StatusMessage 'Removing DeadLoad...'
 
     $adtSession.InstallPhase = $adtSession.DeploymentType
     $options = Get-DLSetupOptions -ReportOnlyChoice $null
-    [void](Invoke-DLLogged -Step { Uninstall-DLProduct -Options $options -InstallPath $installPath -Confirm:$false })
+    $result = Invoke-DLLogged -Step { Uninstall-DLProduct -Options $options -InstallPath $installPath -Confirm:$false }
 
     $adtSession.InstallPhase = "Post-$($adtSession.DeploymentType)"
+    if ($result -and $result.PendingRestart)
+    {
+        $message = "DeadLoad is removed. A few of its files were in use; Windows deletes them and the folder $installPath at the next restart. Nothing starts from them in the meantime."
+        Write-ADTLogEntry -Message $message
+        if (Test-DLInteractive) { Show-ADTInstallationPrompt -Title 'DeadLoad' -Message $message -ButtonRightText 'OK' -Timeout 120 -NoExitOnTimeout }
+    }
 }
 
 

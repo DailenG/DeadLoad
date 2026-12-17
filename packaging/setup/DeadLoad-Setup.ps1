@@ -41,7 +41,8 @@ signed-in user (never elevated; a double-click also opens the DeadLoad window).
 Copy the policy templates into %SystemRoot%\PolicyDefinitions.
 
 .PARAMETER PurgeData
-Uninstall only: also remove reports, logs and local settings.
+Uninstall only: also remove reports, logs, local settings and each user's DeadLoad folder and
+tray preferences.
 
 .NOTES
 Exit codes: 0 success; 3010 success, restart required; 1602 the user deferred or cancelled; 1618

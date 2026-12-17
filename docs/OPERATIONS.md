@@ -92,7 +92,8 @@ write the wrong registry view and Program Files). In order, every step idempoten
 6. Tray: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` value `DeadLoadTray` = the quoted
    exe path, unless `/NoTray` (which removes the value). A running tray is never stopped.
 7. `/InstallAdmxLocally`: `DeadLoad.admx` and `en-US\DeadLoad.adml` into
-   `%SystemRoot%\PolicyDefinitions`.
+   `%SystemRoot%\PolicyDefinitions`; their SHA-256 is recorded in `HKLM\SOFTWARE\DeadLoad`
+   `PolicyTemplates` so the uninstall removes exactly these copies (section 5).
 8. Tasks: the installed module's `Sync-DeadLoadSchedule -Register -InstallPath <dir>` creates or
    replaces `\DeadLoad\Maintenance`, `PressureCheck` and `OnDemand` (all SYSTEM).
 
@@ -114,7 +115,7 @@ Group Policy decides it.
 | `-NoTray` | `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
 | `-ReportOnly 1` / `-ReportOnly 0` | `/ReportOnly` / `/ReportOnly:0` | 1 sets local `ReportOnly` = 1: the scheduled runs scan, plan and report, and delete nothing (a user's own "Clean my temp files" and reviewed Clean still work; see section 11). 0 (Chocolatey also `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is; an interactive setup install asks instead. | - |
 | `-InstallAdmxLocally` | `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
-| `-PurgeData` | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad` and the whole `HKLM\SOFTWARE\DeadLoad` key. |
+| `-PurgeData` | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad`, the whole `HKLM\SOFTWARE\DeadLoad` key, every user's `%LOCALAPPDATA%\DeadLoad` and the tray's per-user values of the users signed in (section 5). |
 
 The setup EXE also takes `-DeploymentType Install|Uninstall|Repair` (default Install; Repair
 reinstalls the same version and never asks the report-only question) and
@@ -162,16 +163,70 @@ Apps and features > DeadLoad > Uninstall, or silently:
 choco uninstall deadload -y [--params "'/PurgeData'"]
 ```
 
-Removes the three tasks and the `\DeadLoad\` task folder (through the installed module), the
-tray Run value, the event source, the Apps and features entry, both Start menu entries and
-`%ProgramFiles%\DeadLoad`.
-`HKLM\SOFTWARE\DeadLoad` loses `Version` and `InstallPath`; the key goes only when nothing else is
-in it, or with purge. `%ProgramData%\DeadLoad` (reports and logs) is kept unless purge.
-`HKLM\SOFTWARE\Policies\DeadLoad` belongs to Group Policy and is never touched. If a user still
-has the tray running, its folder cannot be fully removed; the uninstall warns and the leftover can
-be deleted after the user signs out. The installed setup copy cannot delete itself while it runs:
-it restarts from a protected temporary copy, and the original is moved aside and deleted at the
-next restart.
+In order (ARCHITECTURE D43, D44):
+
+1. The three tasks and the `\DeadLoad\` task folder (through the installed module), then the tray
+   Run value and both Start menu entries, so nothing starts DeadLoad again.
+2. Every running tray, in every user's session, is asked to exit and closes itself within a
+   second or two (icon and window gone, as after its own Exit). A tray that does not leave within
+   10 seconds (one started before 0.3.0, typically the old tray a silent upgrade left running) is
+   stopped, but only when it runs from this install folder. The output says how many ran, exited
+   and were stopped. A tray that somehow survives exits on its own within about 15 seconds of
+   its engine disappearing.
+3. The event source, and the local policy templates `/InstallAdmxLocally` copied: `DeadLoad.admx`
+   and each `<language>\DeadLoad.adml` in `%SystemRoot%\PolicyDefinitions`, only when the file is
+   byte for byte the copy DeadLoad installed (the package's copy, or one recorded at install). A
+   template you replaced (for example a newer version kept to manage other computers) stays, and
+   so do its language files; other products' templates, the language folders and a domain's
+   central store are never touched. Each template found is listed with `Removed` or `Kept`.
+4. `%ProgramFiles%\DeadLoad` and the Apps and features entry. A file still in use is moved aside
+   (`DeadLoad-<id>.dlold` in the temporary folder) and deleted at the next restart; if it cannot
+   even be moved, it stays in the folder and the next restart deletes it and the folders above it
+   (Windows' `PendingFileRenameOperations`). The engine's manifest and the scripts that start it
+   are deleted first, and the tasks and Run value are already gone, so nothing left can run. No
+   restart is forced: the uninstall succeeds and says what waits for the restart (an interactive
+   setup uninstall shows it in its last window). The installed setup copy, which is running
+   during its own uninstall, goes the same way: it restarts from a protected temporary copy, and
+   the original is moved aside and deleted at the next restart.
+5. `HKLM\SOFTWARE\DeadLoad` loses `Version`, `InstallPath` and `PolicyTemplates`; the key goes only
+   when nothing else is in it, or with purge. `HKLM\SOFTWARE\Policies\DeadLoad` and
+   `HKCU\SOFTWARE\Policies\DeadLoad` belong to Group Policy and are never touched.
+6. Without purge, `%ProgramData%\DeadLoad` (reports and logs), local settings and each user's
+   `%LOCALAPPDATA%\DeadLoad` are kept, and the last lines of the output say so. With purge they
+   go too (below).
+
+### What DeadLoad keeps per user
+
+Each user who has used the tray or the DeadLoad window has a folder `%LOCALAPPDATA%\DeadLoad`
+(`C:\Users\<name>\AppData\Local\DeadLoad`), written only by that user's own processes: the tray and
+the user actions it starts (`engine\Invoke-DeadLoadUserAction.ps1`, running as the user). It holds:
+
+| File | Written by | Contents |
+|---|---|---|
+| `analysis.json` | Analyze (the window's review) | Every file and folder the review found, with its **full path** (user name included), size and time. Private to the user: never copied to `%ProgramData%`, run reports or support zips. |
+| `last-cleanup.json` | Clean (the window) | What the reviewed cleanup deleted or skipped, with **full paths**. |
+| `last-user-action.json`, `runs\<runId>.json`, `logs\deadload-YYYYMMDD.log` | Each user action ("Clean my temp files", Analyze, Clean) | Its result, report and log, with paths shown as profile aliases (`{UserProfile}\...`), not user names. |
+| `configuration.json` | The window's Settings page | The effective settings and their sources, as the window last read them. |
+| `tray-state.json` | The tray | When it last warned about low disk space, the last run it has seen, and whether the first-run notice was shown. |
+
+The tray also keeps one value in the user's registry, `HKCU\SOFTWARE\DeadLoad\Tray`
+`FirstRunDismissed` (the first-run card was closed). Nothing here is read by the SYSTEM runs.
+
+A plain uninstall leaves these in place (a reinstall picks them up) and says so. Uninstall with
+`-PurgeData` / `/PurgeData` to remove them:
+
+- The folder is removed from **every local profile** (the profile list in the registry, local,
+  domain and Entra accounts). Because the folder belongs to the user and the uninstall runs as
+  SYSTEM, the delete goes through the engine's safe tree (the same handle-checked deletes as the
+  cleanup runs): when the profile folder, `AppData`, `Local`, the `DeadLoad` folder or anything in
+  it is a junction or symbolic link, that profile's folder is left completely alone and reported
+  `Refused`. A file the signed-in user has open is skipped (`Partial`); delete the rest by hand
+  after they sign out. Folders are removed only when empty.
+- The `FirstRunDismissed` value (and the then empty keys) is removed for **users who are signed
+  in**, whose registry is loaded. The registry of a user who is not signed in is not loaded (that
+  would lock it against their next sign-in), so that one value stays for them; it holds nothing
+  personal.
+- The output names profiles by SID only, never by user name.
 
 ## 6. Group Policy templates
 
@@ -188,7 +243,8 @@ The settings appear under Computer (and, for tray settings, User) Configuration,
 Templates, DeadLoad. Policy values live in `HKLM\SOFTWARE\Policies\DeadLoad` (tray:
 `HKCU\SOFTWARE\Policies\DeadLoad\Tray`) and win over local values, which win over the shipped
 defaults. `Get-DeadLoadConfiguration -Trace` shows each effective value and its source. Without a
-domain, use `/InstallAdmxLocally` and the Local Group Policy Editor.
+domain, use `/InstallAdmxLocally` and the Local Group Policy Editor; uninstalling removes those
+local copies again (section 5), but never a central store.
 
 ## 7. Monitoring
 
@@ -283,10 +339,15 @@ deployments commonly did, then DeadLoad, with a throwaway standard user. It then
 EXE: silent install with `-ReportOnly 1`, upgrade with the tray running, repair, uninstall through
 the Apps and features quiet command, reinstall with `-ReportOnly 0` and purge, and a Chocolatey
 install upgraded by the setup. Every install, repair and Maintenance run checks both Start menu
-entries, and every uninstall their removal. After the upgrade the standard user runs the
-diagnostic EXE copied to their Downloads with a `Zone.Identifier` stream `ZoneId=3` (as a browser
-download; started directly, so SmartScreen's prompt is not part of the run), the "DeadLoad
-diagnostic" Start menu entry, and, with `-NoSign`, a strict copy built without
+entries, and every uninstall their removal, that no tray is left running (the standard user's
+tray is running during the uninstalls and must exit when asked), that the local policy templates
+are gone and, with purge, that no profile has a `DeadLoad` folder left. A last cycle uninstalls
+with purge while a file of the install is held open and a junction is planted in the standard
+user's `DeadLoad` folder: only the held file may remain, queued for the restart, and that
+profile's folder and the junction's target must be untouched. After the upgrade the standard
+user runs the diagnostic EXE copied to their Downloads with a `Zone.Identifier` stream
+`ZoneId=3` (as a browser download; started directly, so SmartScreen's prompt is not part of the
+run), the "DeadLoad diagnostic" Start menu entry, and, with `-NoSign`, a strict copy built without
 `-AllowUnsignedDiagnostic` that must refuse (with `-NoSign` the upgrade build uses that switch so
 its diagnostic runs). Without `-LegacyMsi` step 2 uses a stand-in folder. Results land in
 `out\sandbox\<stamp>\out\summary.txt` and `results.json`. Not covered there: the setup's dialogs,
@@ -322,11 +383,15 @@ manual.
      then `/ReportOnly:0`: the value is gone and a run acts again;
    - `/InstallAdmxLocally`: the templates are in `%SystemRoot%\PolicyDefinitions` and open in
      `gpedit.msc`.
-8. **Uninstall**: `choco uninstall deadload -y`. Tasks, the task folder, the Run value, the event
-   source and `%ProgramFiles%\DeadLoad` are gone; `%ProgramData%\DeadLoad` remains; a policy key
-   set beforehand under `HKLM\SOFTWARE\Policies\DeadLoad` remains.
+8. **Uninstall** with the standard user signed in and their tray running:
+   `choco uninstall deadload -y`. The tray exits by itself (the output says `1 exited when asked`);
+   tasks, the task folder, the Run value, the event source, `%ProgramFiles%\DeadLoad` and the
+   templates step 7 put in `%SystemRoot%\PolicyDefinitions` are gone; `%ProgramData%\DeadLoad` and
+   the users' `%LOCALAPPDATA%\DeadLoad` remain; a policy key set beforehand under
+   `HKLM\SOFTWARE\Policies\DeadLoad` remains.
 9. **Purge**: reinstall, then `choco uninstall deadload -y --params "'/PurgeData'"`.
-   `%ProgramData%\DeadLoad` and `HKLM\SOFTWARE\DeadLoad` are gone.
+   `%ProgramData%\DeadLoad`, `HKLM\SOFTWARE\DeadLoad`, every `C:\Users\*\AppData\Local\DeadLoad`
+   and the signed-in user's `HKCU\SOFTWARE\DeadLoad` are gone.
 10. **Signed pass**: with a signed package, set `Set-ExecutionPolicy AllSigned -Scope
     LocalMachine`, repeat steps 3 to 5, then revert the snapshot.
 

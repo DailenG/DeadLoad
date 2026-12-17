@@ -16,6 +16,10 @@
         Start menu shortcuts ("DeadLoad" and "DeadLoad diagnostic") each install, repair and
         Maintenance run puts back, and the diagnostic EXE (D41) run by a standard user from a
         browser download, from an unsigned strict build (it must refuse) and from the Start menu.
+        Every uninstall (D43, D44) must end with no tray running (the standard user's tray runs
+        during them and must leave when asked), the local policy templates gone, and with purge
+        no profile's DeadLoad folder left; a last cycle holds a file of the install open and
+        plants a junction in the standard user's DeadLoad folder (UninstallEdgeCases).
         Every check is one row in results.json; summary.txt counts them; DONE marks the end.
 
         It changes the machine it runs on in every way a real install does, plus a local test
@@ -253,6 +257,55 @@ function Test-TrayStarted
     Add-Check -Step $Step -Check 'tray runs with the user''s own token, started by Task Scheduler (never the installer''s)' -Pass ($limited -and $byScheduler) -Actual ('EnableLUA {0}; shell elevated {1}; {2}; parent {3}' -f $lua, $shellElevated, (Format-Tray $mine), $parent)
     if ($Window) { Add-Check -Step $Step -Check 'DeadLoad window open' -Pass ($mine.Count -eq 1 -and $mine[0].Window -and $mine[0].Title -like 'DeadLoad*') -Actual (Format-Tray $tray) }
     else { Add-Check -Step $Step -Check 'no DeadLoad window open (icon only)' -Pass ($tray.Count -gt 0 -and @($tray | Where-Object { $_.Window }).Count -eq 0) -Actual (Format-Tray $tray) }
+}
+
+function Start-UserTray
+{
+    # The standard user's tray in this (the only) session, as a signed-in user's would run.
+    Stop-Tray
+    Start-Process -FilePath $trayExe -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir
+    $tray = @(Wait-Tray -TimeoutSeconds 30)
+    return $tray.Count
+}
+
+function Test-NoTray
+{
+    param ([string]$Step, [string]$Check = 'no DeadLoadTray running after the uninstall')
+    $tray = @(Get-TrayProcess)
+    Add-Check -Step $Step -Check $Check -Pass ($tray.Count -eq 0) -Actual (Format-Tray $tray)
+}
+
+function Get-ProfilePath
+{
+    param ([string]$Name)
+    $sid = (Get-LocalUser -Name $Name).SID.Value
+    return [string](Get-ItemProperty -LiteralPath ('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{0}' -f $sid)).ProfileImagePath
+}
+
+function Get-UserDataFolders
+{
+    # Every profile's %LOCALAPPDATA%\DeadLoad that exists.
+    return @(Get-ChildItem -LiteralPath (Split-Path -Path $env:USERPROFILE -Parent) -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            $folder = Join-Path $_.FullName 'AppData\Local\DeadLoad'
+            if (Test-Path -LiteralPath $folder) { $folder }
+        })
+}
+
+function Set-UserData
+{
+    # What the window's review leaves for a user: analysis.json (it lists file paths).
+    param ([string]$ProfilePath)
+    $folder = Join-Path $ProfilePath 'AppData\Local\DeadLoad'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $folder 'analysis.json') -Value '{"sandbox":"seed"}' -Encoding ASCII
+}
+
+function Test-TemplatesGone
+{
+    param ([string]$Step)
+    $definitions = Join-Path $env:SystemRoot 'PolicyDefinitions'
+    $left = @(Get-ChildItem -LiteralPath $definitions -Recurse -Force -File -Filter 'DeadLoad.adm*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    Add-Check -Step $Step -Check 'no DeadLoad template left in PolicyDefinitions' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
 }
 
 function Read-Shortcut
@@ -724,8 +777,26 @@ Invoke-Step -Step 'WindowSettings' -Body {
 Invoke-Step -Step 'Uninstall' -Body {
     New-Item -Path 'HKLM:\SOFTWARE\Policies\DeadLoad' -Force | Out-Null
     New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad' -Name 'SandboxMarker' -Value 1 -PropertyType DWord -Force | Out-Null
+    # Another product's templates beside DeadLoad's (copied in by the Parameters step).
+    $definitions = Join-Path $env:SystemRoot 'PolicyDefinitions'
+    $otherTemplates = @((Join-Path $definitions 'DLSandboxOther.admx'), (Join-Path $definitions 'en-US\DLSandboxOther.adml'))
+    foreach ($path in $otherTemplates) { Set-Content -LiteralPath $path -Value '<!-- another product -->' -Encoding ASCII }
+    $userFolders = @(Get-UserDataFolders)
+    $running = Start-UserTray
+    Add-Check -Step 'Uninstall' -Check 'the standard user''s tray runs before the uninstall' -Pass ($running -eq 1) -Actual ('{0} process(es)' -f $running)
+
     $result = Invoke-Choco -Name 'uninstall' -Arguments @('uninstall', 'deadload', '-y', '--no-progress')
     Add-Check -Step 'Uninstall' -Check 'choco uninstall exit 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $trayLine = @($result.Output -split "`r?`n" | Where-Object { $_ -match '^Tray: ' }) -join ''
+    Add-Check -Step 'Uninstall' -Check 'the running tray left when asked (not stopped)' -Pass ($trayLine -match '1 running; 1 exited when asked, 0 stopped, 0 still running') -Actual $trayLine
+    Test-NoTray -Step 'Uninstall'
+    Test-TemplatesGone -Step 'Uninstall'
+    $othersKept = @($otherTemplates | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 2
+    Add-Check -Step 'Uninstall' -Check 'another product''s templates kept' -Pass $othersKept -Actual ''
+    foreach ($path in $otherTemplates) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    $kept = @($userFolders | Where-Object { Test-Path -LiteralPath $_ })
+    $said = $result.Output -match 'LOCALAPPDATA%\\DeadLoad kept'
+    Add-Check -Step 'Uninstall' -Check 'per-user DeadLoad folders kept without PurgeData, and the output says so' -Pass ($userFolders.Count -gt 0 -and $kept.Count -eq $userFolders.Count -and $said) -Actual ('{0} of {1} kept; said {2}' -f $kept.Count, $userFolders.Count, $said)
     $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
     $service = New-Object -ComObject 'Schedule.Service'; $service.Connect()
     $folderGone = $false
@@ -749,10 +820,22 @@ Invoke-Step -Step 'Uninstall' -Body {
 Invoke-Step -Step 'Purge' -Body {
     $install = Invoke-Choco -Name 'reinstall' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--no-progress')
     Add-Check -Step 'Purge' -Check 'reinstall exit 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
-    # A running tray holds its exe: an uninstall then leaves the program folder (documented).
-    Stop-Tray
+    # The tray the reinstall started stays running: the purge must close it. The signed-in
+    # user's own data, and the per-user value the tray keeps in their (loaded) hive.
+    Set-UserData -ProfilePath $env:USERPROFILE
+    New-Item -Path 'HKCU:\SOFTWARE\DeadLoad\Tray' -Force | Out-Null
+    New-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\DeadLoad\Tray' -Name 'FirstRunDismissed' -Value 1 -PropertyType DWord -Force | Out-Null
+    $before = @(Get-UserDataFolders)
     $result = Invoke-Choco -Name 'purge' -Arguments @('uninstall', 'deadload', '-y', '--no-progress', '--params', "'/PurgeData'")
     Add-Check -Step 'Purge' -Check 'uninstall /PurgeData exit 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    Test-NoTray -Step 'Purge'
+    Add-Check -Step 'Purge' -Check 'Program Files\DeadLoad removed with the tray running before' -Pass (-not (Test-Path -LiteralPath $installDir)) -Actual ''
+    $left = @(Get-UserDataFolders)
+    Add-Check -Step 'Purge' -Check 'no per-user DeadLoad folder left in any profile' -Pass ($before.Count -ge 2 -and $left.Count -eq 0) -Actual ('before {0}; left {1}' -f ($before -join ', '), ($left -join ', '))
+    Add-Check -Step 'Purge' -Check 'the signed-in user''s HKCU\SOFTWARE\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath 'HKCU:\SOFTWARE\DeadLoad')) -Actual ''
+    $names = @($result.Output -split "`r?`n" | Where-Object { $_ -match '^Per-user data of ' })
+    $private = @($names | Where-Object { $_ -match [regex]::Escape($env:USERNAME) -or $_ -match 'dltest' })
+    Add-Check -Step 'Purge' -Check 'per-user lines name profiles by SID only' -Pass ($names.Count -ge 2 -and $private.Count -eq 0) -Actual ($names -join ' | ')
     Add-Check -Step 'Purge' -Check 'ProgramData\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $dataDir)) -Actual ''
     Add-Check -Step 'Purge' -Check 'HKLM\SOFTWARE\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DeadLoad')) -Actual ''
     Add-Check -Step 'Purge' -Check 'policy key still untouched' -Pass (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad') -Actual ''
@@ -922,6 +1005,8 @@ Invoke-Step -Step 'SetupInteractive' -Body {
 
 Invoke-Step -Step 'SetupQuietUninstall' -Body {
     $quiet = [string](Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction Stop).QuietUninstallString
+    $running = Start-UserTray
+    Add-Check -Step 'SetupQuietUninstall' -Check 'the standard user''s tray runs before the uninstall' -Pass ($running -eq 1) -Actual ('{0} process(es)' -f $running)
     $log = Join-Path $OutputPath 'setup-quiet-uninstall.log'
     # As an RMM tool runs it: the registry string through cmd.exe.
     $process = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c "{0}"' -f $quiet) -RedirectStandardOutput $log -NoNewWindow -Wait -PassThru
@@ -930,6 +1015,7 @@ Invoke-Step -Step 'SetupQuietUninstall' -Body {
     $pending = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations | Where-Object { $_ -match 'DeadLoad-Setup-[0-9a-f]{32}\.dlold' })
     Add-Check -Step 'SetupQuietUninstall' -Check 'the running setup copy is moved aside and queued for deletion at restart' -Pass ($pending.Count -ge 1) -Actual ($pending -join ', ')
     Add-Check -Step 'SetupQuietUninstall' -Check 'Apps and features entry removed' -Pass (-not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    Test-NoTray -Step 'SetupQuietUninstall' -Check 'the standard user''s tray exited during the uninstall'
     $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
     Add-Check -Step 'SetupQuietUninstall' -Check 'tasks removed' -Pass ($tasks.Count -eq 0) -Actual ('{0} task(s)' -f $tasks.Count)
     $remaining = @()
@@ -950,11 +1036,17 @@ Invoke-Step -Step 'SetupQuietUninstall' -Body {
 }
 
 Invoke-Step -Step 'SetupPurge' -Body {
-    $install = Invoke-Setup -Name 'reinstall' -FilePath $setupUpgrade -Arguments @('-ReportOnly', '0')
-    Add-Check -Step 'SetupPurge' -Check 'reinstall with -ReportOnly 0 exits 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
+    $install = Invoke-Setup -Name 'reinstall' -FilePath $setupUpgrade -Arguments @('-ReportOnly', '0', '-InstallAdmxLocally')
+    Add-Check -Step 'SetupPurge' -Check 'reinstall with -ReportOnly 0 -InstallAdmxLocally exits 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
     $modeLine = @($install.Output -split "`r?`n" | Where-Object { $_ -match 'is installed and' }) -join ''
     Add-Check -Step 'SetupPurge' -Check 'silent install with -ReportOnly 0 states that DeadLoad cleans up on its schedule' -Pass ($modeLine -match 'is installed and cleans up on its schedule') -Actual $modeLine
-    Stop-Tray
+    $definitions = Join-Path $env:SystemRoot 'PolicyDefinitions'
+    $admx = (Test-Path -LiteralPath (Join-Path $definitions 'DeadLoad.admx')) -and (Test-Path -LiteralPath (Join-Path $definitions 'en-US\DeadLoad.adml'))
+    Add-Check -Step 'SetupPurge' -Check '-InstallAdmxLocally put the templates in PolicyDefinitions' -Pass $admx -Actual $admx
+    # The tray the reinstall started keeps running; both users have per-user data.
+    Set-UserData -ProfilePath $env:USERPROFILE
+    Set-UserData -ProfilePath (Get-ProfilePath -Name 'dltest')
+    $userFolders = @(Get-UserDataFolders)
     $names = @((Get-Item -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).GetValueNames())
     Add-Check -Step 'SetupPurge' -Check '-ReportOnly 0 removed the local ReportOnly value' -Pass ($names -notcontains 'ReportOnly') -Actual ($names -join ',')
     $result = Invoke-Setup -Name 'purge' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Uninstall', '-PurgeData')
@@ -962,6 +1054,10 @@ Invoke-Step -Step 'SetupPurge' -Body {
     Add-Check -Step 'SetupPurge' -Check 'ProgramData\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $dataDir)) -Actual ''
     Add-Check -Step 'SetupPurge' -Check 'HKLM\SOFTWARE\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DeadLoad')) -Actual ''
     Add-Check -Step 'SetupPurge' -Check 'Program Files\DeadLoad and the Apps and features entry removed' -Pass (-not (Test-Path -LiteralPath $installDir) -and -not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
+    Test-NoTray -Step 'SetupPurge'
+    Test-TemplatesGone -Step 'SetupPurge'
+    $left = @(Get-UserDataFolders)
+    Add-Check -Step 'SetupPurge' -Check 'no per-user DeadLoad folder left in any profile' -Pass ($userFolders.Count -ge 2 -and $left.Count -eq 0) -Actual ('before {0}; left {1}' -f ($userFolders -join ', '), ($left -join ', '))
     Add-Check -Step 'SetupPurge' -Check 'policy key still untouched' -Pass (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Policies\DeadLoad') -Actual ''
 }
 
@@ -981,6 +1077,59 @@ Invoke-Step -Step 'Coexist' -Body {
     Add-Check -Step 'Coexist' -Check 'choco uninstall also removes the setup''s entry and copy' -Pass (-not (Test-Path -LiteralPath $uninstallKey) -and -not (Test-Path -LiteralPath $installDir)) -Actual ''
     Add-Check -Step 'Coexist' -Check 'choco uninstall removes the Start menu shortcut' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
     Add-Check -Step 'Coexist' -Check 'choco uninstall removes the "DeadLoad diagnostic" Start menu entry' -Pass (-not (Test-Path -LiteralPath $diagnosticShortcutPath)) -Actual $diagnosticShortcutPath
+}
+
+Invoke-Step -Step 'UninstallEdgeCases' -Body {
+    # D43 and D44 together: a file of the install held open (it cannot be deleted or moved), a
+    # junction planted in the standard user's DeadLoad folder, the tray running, purge.
+    $install = Invoke-Choco -Name 'edge-install' -Arguments @('install', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--no-progress')
+    Add-Check -Step 'UninstallEdgeCases' -Check 'choco install exit 0' -Pass ($install.Exit -eq 0) -Actual ('exit {0}' -f $install.Exit)
+    $running = Start-UserTray
+    $dltest = Get-ProfilePath -Name 'dltest'
+    $userRoot = Join-Path $dltest 'AppData\Local\DeadLoad'
+    Set-UserData -ProfilePath $dltest
+    Set-UserData -ProfilePath $env:USERPROFILE
+    $canary = Join-Path $publicDir 'canary'
+    New-Item -ItemType Directory -Path $canary -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $canary 'keep.txt') -Value 'must survive' -Encoding ASCII
+    New-Item -ItemType Directory -Path (Join-Path $userRoot 'logs') -Force | Out-Null
+    $link = Join-Path $userRoot 'logs\link'
+    New-Item -ItemType Junction -Path $link -Value $canary | Out-Null
+    # The user's tray may still write its own tray-state.json: compare what is there, not sizes.
+    $userBefore = @(Get-ChildItem -LiteralPath $userRoot -Recurse -Force -File -Attributes !ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $held = Join-Path $installDir 'tools\Measure-AutodeskFootprint.ps1'
+    $stream = [IO.File]::Open($held, 'Open', 'Read', 'Read')
+    try
+    {
+        $result = Invoke-Choco -Name 'edge-purge' -Arguments @('uninstall', 'deadload', '-y', '--no-progress', '--params', "'/PurgeData'")
+    }
+    finally { $stream.Dispose() }
+    Add-Check -Step 'UninstallEdgeCases' -Check 'uninstall /PurgeData with a file in use exits 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the standard user''s tray ran before the uninstall' -Pass ($running -eq 1) -Actual ('{0} process(es)' -f $running)
+    Test-NoTray -Step 'UninstallEdgeCases'
+    $left = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    Add-Check -Step 'UninstallEdgeCases' -Check 'only the file in use is left in Program Files\DeadLoad' -Pass (($left -join ',') -eq $held) -Actual ($left -join ', ')
+    # Entries are \??\<path>, which newer Windows prefixes with *1.
+    $pending = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations | ForEach-Object { [string]$_ -replace '^\*\d+', '' })
+    $queued = ($pending -contains ('\??\' + $held)) -and ($pending -contains ('\??\' + $installDir))
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the file in use and the folder are queued for deletion at restart' -Pass $queued -Actual (@($pending | Where-Object { $_ -match 'DeadLoad' }) -join ', ')
+    $entryPoints = @('engine\DeadLoad\DeadLoad.psd1', 'engine\Start-DeadLoad.ps1', 'engine\Invoke-DeadLoadUserAction.ps1') | Where-Object { Test-Path -LiteralPath (Join-Path $installDir $_) }
+    Add-Check -Step 'UninstallEdgeCases' -Check 'no engine entry point left' -Pass (@($entryPoints).Count -eq 0) -Actual (@($entryPoints) -join ', ')
+    $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'UninstallEdgeCases' -Check 'tasks and Run value removed all the same' -Pass ($tasks.Count -eq 0 -and $null -eq $run) -Actual ('tasks {0}; Run {1}' -f $tasks.Count, $run)
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the output says what waits for the restart' -Pass ($result.Output -match 'files in use stay until the next restart') -Actual ''
+    $refused = @($result.Output -split "`r?`n" | Where-Object { $_ -match '^Per-user data of .*folder Refused' })
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the profile with a planted junction is refused' -Pass ($refused.Count -eq 1) -Actual ($refused -join ' | ')
+    $deleted = @($userBefore | Where-Object { -not (Test-Path -LiteralPath $_) })
+    Add-Check -Step 'UninstallEdgeCases' -Check 'that profile''s DeadLoad folder is untouched' -Pass ($userBefore.Count -ge 1 -and $deleted.Count -eq 0 -and (Test-Path -LiteralPath $link)) -Actual ('{0} file(s) before; deleted: {1}' -f $userBefore.Count, ($deleted -join ', '))
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the junction''s target is untouched' -Pass ((Get-Content -LiteralPath (Join-Path $canary 'keep.txt') -Raw).Trim() -eq 'must survive') -Actual ''
+    Add-Check -Step 'UninstallEdgeCases' -Check 'the other profile''s DeadLoad folder removed' -Pass (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'DeadLoad'))) -Actual ''
+
+    # Leave the sandbox as a restart would: the junction itself (never its target), then the rest.
+    [IO.Directory]::Delete($link, $false)
+    foreach ($path in @(Get-ChildItem -LiteralPath $userRoot -Recurse -Force -File | ForEach-Object { $_.FullName })) { Remove-Item -LiteralPath $path -Force }
+    if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $held -Force -ErrorAction SilentlyContinue }
 }
 
 $psadtLogs = Join-Path $OutputPath 'psadt-logs'

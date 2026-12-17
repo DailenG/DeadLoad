@@ -473,9 +473,9 @@ function Remove-DLLocalRegistry
 {
     <#
         .SYNOPSIS
-            Removes the package's Version and InstallPath values; the key itself only when it is
-            then empty, or with -Purge (local settings an administrator wrote survive an
-            uninstall unless /PurgeData). Never touches SOFTWARE\Policies (GPO owns it).
+            Removes the package's Version, InstallPath and PolicyTemplates values; the key itself
+            only when it is then empty, or with -Purge (local settings an administrator wrote
+            survive an uninstall unless /PurgeData). Never touches SOFTWARE\Policies (GPO owns it).
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param ([string]$Path = 'HKLM:\SOFTWARE\DeadLoad', [switch]$Purge)
@@ -488,8 +488,8 @@ function Remove-DLLocalRegistry
         Remove-Item -LiteralPath $Path -Recurse -Force
         return 'Purged'
     }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove Version and InstallPath')) { return 'WhatIf' }
-    foreach ($name in 'Version', 'InstallPath') { Remove-ItemProperty -LiteralPath $Path -Name $name -ErrorAction SilentlyContinue }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove Version, InstallPath and PolicyTemplates')) { return 'WhatIf' }
+    foreach ($name in 'Version', 'InstallPath', 'PolicyTemplates') { Remove-ItemProperty -LiteralPath $Path -Name $name -ErrorAction SilentlyContinue }
     $key = Get-Item -LiteralPath $Path
     if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0)
     {
@@ -1597,7 +1597,10 @@ function Install-DLProduct
     # 7. Optional local policy templates (domains normally use the central store).
     if ($Options.InstallAdmxLocally)
     {
-        foreach ($file in @(Install-DLAdmx -Source (Join-Path $InstallPath 'policy') -Confirm:$false)) { Write-Host ('Policy template: {0}' -f $file) }
+        $templates = @(Install-DLAdmx -Source (Join-Path $InstallPath 'policy') -Confirm:$false)
+        foreach ($file in $templates) { Write-Host ('Policy template: {0}' -f $file) }
+        # The uninstall removes only the copies whose hash was recorded or matches the package (D44).
+        Add-DLAdmxRecord -File $templates -Confirm:$false
     }
 
     # 8. Scheduled tasks, created or replaced by the installed engine itself.
@@ -1651,6 +1654,651 @@ function Install-DLProduct
     return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry; Shortcut = $shortcut; DiagnosticShortcut = $diagnosticShortcut; TrayStart = $trayStart; Mode = $mode }
 }
 
+function Add-DLAdmxRecord
+{
+    <#
+        .SYNOPSIS
+            Records the SHA-256 of each policy template /InstallAdmxLocally wrote, so the
+            uninstall can tell DeadLoad's own copies from anything else (D44).
+
+        .DESCRIPTION
+            HKLM\SOFTWARE\DeadLoad PolicyTemplates (REG_MULTI_SZ), one "<sha256> <path relative
+            to PolicyDefinitions>" per entry, added to what earlier installs recorded: an upgrade
+            without /InstallAdmxLocally leaves the older copies in place, and they must still be
+            recognized as DeadLoad's at uninstall.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$File,
+        [string]$Destination = (Join-Path $env:SystemRoot 'PolicyDefinitions'),
+        [string]$Path = 'HKLM:\SOFTWARE\DeadLoad'
+    )
+
+    if ($File.Count -eq 0) { return }
+    $prefix = $Destination.TrimEnd('\') + '\'
+    $entries = New-Object 'System.Collections.Generic.List[string]'
+    if (Test-Path -LiteralPath $Path)
+    {
+        foreach ($entry in @((Get-Item -LiteralPath $Path).GetValue('PolicyTemplates'))) { if ($entry) { $entries.Add([string]$entry) } }
+    }
+    foreach ($written in $File)
+    {
+        if (-not $written.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $entry = '{0} {1}' -f (Get-FileHash -LiteralPath $written -Algorithm SHA256).Hash, $written.Substring($prefix.Length)
+        if (-not $entries.Contains($entry)) { $entries.Add($entry) }
+    }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Record the policy templates written')) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { $null = New-Item -Path $Path -Force }
+    $null = New-ItemProperty -LiteralPath $Path -Name 'PolicyTemplates' -Value ([string[]]$entries.ToArray()) -PropertyType MultiString -Force
+}
+
+function Remove-DLAdmx
+{
+    <#
+        .SYNOPSIS
+            Removes the policy templates /InstallAdmxLocally put in the local PolicyDefinitions
+            folder, only DeadLoad's own copies (D44).
+
+        .DESCRIPTION
+            DeadLoad.admx and each <language>\DeadLoad.adml are DeadLoad's own copy when their
+            SHA-256 is that of the same file in the installed package (Source) or one an install
+            recorded (Record, Add-DLAdmxRecord). Anything else stays: other products' templates,
+            and a DeadLoad template an administrator placed or replaced (a newer version kept to
+            manage other computers). The language files go only when the ADMX goes or is
+            already gone, because the Group Policy editor reports an error for an ADMX whose
+            language file is missing. Language folders belong to Windows and are never removed;
+            a domain's central store is never touched. Links are never followed or deleted.
+
+        .OUTPUTS
+            One row per DeadLoad template found: Path, Result (Removed, Kept, WhatIf), Reason.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [string]$Source,
+        [string]$Destination = (Join-Path $env:SystemRoot 'PolicyDefinitions'),
+        [AllowEmptyCollection()] [string[]]$Record = @()
+    )
+
+    if (-not [System.IO.Directory]::Exists($Destination)) { return }
+    # Relative path -> the hashes of DeadLoad's own copies of it.
+    $known = @{}
+    foreach ($entry in @($Record))
+    {
+        if (-not $entry) { continue }
+        $hash, $relative = ([string]$entry).Split([char[]]' ', 2)
+        if (-not $relative) { continue }
+        if (-not $known.ContainsKey($relative)) { $known[$relative] = @() }
+        $known[$relative] += $hash.ToUpperInvariant()
+    }
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    $candidates.Add('DeadLoad.admx')
+    foreach ($language in (New-Object System.IO.DirectoryInfo $Destination).GetDirectories())
+    {
+        if (Test-DLReparsePoint -Item $language) { continue }
+        $candidates.Add((Join-Path $language.Name 'DeadLoad.adml'))
+    }
+    foreach ($relative in $candidates)
+    {
+        if (-not $Source) { break }
+        $packaged = Join-Path $Source $relative
+        if (-not [System.IO.File]::Exists($packaged)) { continue }
+        if (-not $known.ContainsKey($relative)) { $known[$relative] = @() }
+        $known[$relative] += (Get-FileHash -LiteralPath $packaged -Algorithm SHA256).Hash
+    }
+
+    $admxKept = $false
+    foreach ($relative in $candidates)
+    {
+        $path = Join-Path $Destination $relative
+        if (-not [System.IO.File]::Exists($path)) { continue }
+        $reason = $null
+        if (Test-DLReparsePoint -Item (New-Object System.IO.FileInfo $path)) { $reason = 'a link' }
+        elseif ($admxKept) { $reason = 'DeadLoad.admx is kept' }
+        elseif (-not $known.ContainsKey($relative) -or $known[$relative] -notcontains (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash) { $reason = 'not the copy DeadLoad installed' }
+        if ($reason)
+        {
+            if ($relative -eq 'DeadLoad.admx') { $admxKept = $true }
+            [pscustomobject]@{ Path = $path; Result = 'Kept'; Reason = $reason }
+            continue
+        }
+        if (-not $PSCmdlet.ShouldProcess($path, 'Remove the policy template'))
+        {
+            [pscustomobject]@{ Path = $path; Result = 'WhatIf'; Reason = $null }
+            continue
+        }
+        [System.IO.File]::SetAttributes($path, [System.IO.FileAttributes]::Normal)
+        [System.IO.File]::Delete($path)
+        [pscustomobject]@{ Path = $path; Result = 'Removed'; Reason = $null }
+    }
+}
+
+function Get-DLTrayProcess
+{
+    # Every running DeadLoadTray, all sessions: the one place they are read, so tests can
+    # replace it.
+    [CmdletBinding()]
+    param ()
+
+    return @(Get-Process -Name 'DeadLoadTray' -ErrorAction SilentlyContinue)
+}
+
+function Send-DLTrayExitRequest
+{
+    <#
+        .SYNOPSIS
+            Asks the tray in each session to exit by setting that session's exit event, which
+            the tray creates and waits on (src/tray/InstallWatch.cs, D43).
+
+        .DESCRIPTION
+            The tray creates the event as Local\<name>, in its own session's namespace; from
+            SYSTEM or another session that is Session\<id>\<name> (session 0 has no namespace of
+            its own: its Local\ is Global\). The tray lets SYSTEM and Administrators set it, and
+            nothing more. A session without the event has no tray, or a tray from before 0.3.0.
+
+        .OUTPUTS
+            One row per session: SessionId, Result (Signaled, NoEvent, Denied).
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [int[]]$SessionId, [string]$EventName = 'DeadLoadTray.Exit')
+
+    foreach ($id in @($SessionId | Sort-Object -Unique))
+    {
+        $name = 'Session\{0}\{1}' -f $id, $EventName
+        if ($id -eq 0) { $name = 'Global\{0}' -f $EventName }
+        $result = 'Signaled'
+        $signal = $null
+        try
+        {
+            $signal = [System.Threading.EventWaitHandle]::OpenExisting($name)
+            [void]$signal.Set()
+        }
+        catch [System.Threading.WaitHandleCannotBeOpenedException] { $result = 'NoEvent' }
+        catch [System.UnauthorizedAccessException] { $result = 'Denied' }
+        finally { if ($signal) { $signal.Dispose() } }
+        [pscustomobject]@{ SessionId = $id; Result = $result }
+    }
+}
+
+function Stop-DLTray
+{
+    <#
+        .SYNOPSIS
+            Closes every running DeadLoad tray before the uninstall removes its files, the
+            graceful way first (D43).
+
+        .DESCRIPTION
+            Each session's tray is asked to exit (Send-DLTrayExitRequest) and given GraceSeconds:
+            it hides its icon, closes its window and ends, as after its own Exit item. A tray of
+            this install still running after that (one from before 0.3.0, which has no exit
+            event, or one that hangs) is then stopped: the product it belongs to is going away,
+            and its running image would otherwise hold the folder. A DeadLoadTray started from
+            anywhere else (a development build) is never stopped, nor one whose path cannot be
+            read; those are reported as still running.
+
+        .OUTPUTS
+            Running, Exited (left when asked), Stopped, Remaining (still running), Signals.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([Parameter(Mandatory)] [string]$InstallPath, [int]$GraceSeconds = 10)
+
+    $trays = @(Get-DLTrayProcess)
+    $summary = [ordered]@{ Running = $trays.Count; Exited = 0; Stopped = 0; Remaining = 0; Signals = @() }
+    if ($trays.Count -eq 0) { return [pscustomobject]$summary }
+    if (-not $PSCmdlet.ShouldProcess(('{0} DeadLoad tray(s)' -f $trays.Count), 'Ask to exit, then stop'))
+    {
+        $summary.Remaining = $trays.Count
+        return [pscustomobject]$summary
+    }
+    $summary.Signals = @(Send-DLTrayExitRequest -SessionId @($trays | ForEach-Object { $_.SessionId }))
+
+    # By id, not by handle: waiting on another user's process needs rights an administrator
+    # (not SYSTEM) may not have.
+    $alive = { param($Tray) @(Get-Process -Id $Tray.Id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq $Tray.ProcessName }).Count -gt 0 }
+    $deadline = [DateTime]::UtcNow.AddSeconds($GraceSeconds)
+    do
+    {
+        $running = @($trays | Where-Object { & $alive $_ })
+        if ($running.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    $summary.Exited = $trays.Count - $running.Count
+
+    $prefix = $InstallPath.TrimEnd('\') + '\'
+    foreach ($tray in $running)
+    {
+        $path = $null
+        $process = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = {0}' -f $tray.Id) -ErrorAction SilentlyContinue
+        if ($process) { $path = [string]$process.ExecutablePath }
+        if (-not $path -or -not $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase))
+        {
+            $summary.Remaining++
+            continue
+        }
+        try
+        {
+            Stop-Process -Id $tray.Id -Force -ErrorAction Stop
+            $summary.Stopped++
+        }
+        catch
+        {
+            Write-Warning ('The tray (process {0}) did not exit and could not be stopped: {1}' -f $tray.Id, $_.Exception.Message)
+            $summary.Remaining++
+        }
+    }
+    return [pscustomobject]$summary
+}
+
+function Remove-DLInstallTree
+{
+    <#
+        .SYNOPSIS
+            Removes the install folder so that no half-removed engine stays behind (D43): every
+            file is deleted, or, when in use, moved aside and deleted at the next restart.
+
+        .DESCRIPTION
+            The folder is walked first and refused whole when it or anything below it is a
+            reparse point, as Remove-DLProductTree does. The engine's entry points (its module
+            manifest and module, and the two scripts the tasks and the tray start) are deleted
+            first, so whatever might remain cannot be started. A file that cannot be deleted (a
+            running image, a scanner holding it) is renamed into AsideFolder (same volume, as
+            DeadLoad-<id>.dlold) and queued for deletion at the next restart; one that cannot
+            even be renamed is queued where it is, and so are the folders it keeps from being
+            removed, after it and deepest first. Folders are otherwise removed only when empty.
+            A failed queueing is a warning naming the file to delete by hand.
+
+        .OUTPUTS
+            Path, Result (Absent, Removed, MovedForRestart: the folder is gone and what was in
+            use waits in AsideFolder, PendingRestart: files in use stay in the folder until the
+            next restart, WhatIf) and Pending (the paths queued for the restart).
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param ([Parameter(Mandatory)] [string]$Path, [string]$AsideFolder = [System.IO.Path]::GetTempPath())
+
+    $row = [ordered]@{ Path = $Path; Result = 'Absent'; Pending = @() }
+    if (-not [System.IO.Directory]::Exists($Path)) { return [pscustomobject]$row }
+    $root = New-Object System.IO.DirectoryInfo $Path
+    if (Test-DLReparsePoint -Item $root) { throw ('Refused: {0} is a reparse point.' -f $Path) }
+
+    $directories = New-Object 'System.Collections.Generic.List[string]'
+    $files = New-Object 'System.Collections.Generic.List[string]'
+    $stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $stack.Push($root)
+    while ($stack.Count -gt 0)
+    {
+        $directory = $stack.Pop()
+        $directories.Add($directory.FullName)
+        foreach ($entry in $directory.GetFileSystemInfos())
+        {
+            if (Test-DLReparsePoint -Item $entry) { throw ('Refused: {0} contains the reparse point {1}.' -f $Path, $entry.FullName) }
+            if ($entry -is [System.IO.DirectoryInfo]) { $stack.Push($entry) } else { $files.Add($entry.FullName) }
+        }
+    }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Delete the install folder'))
+    {
+        $row.Result = 'WhatIf'
+        return [pscustomobject]$row
+    }
+
+    $entryPoints = @('engine\DeadLoad\DeadLoad.psd1', 'engine\DeadLoad\DeadLoad.psm1', 'engine\Start-DeadLoad.ps1', 'engine\Invoke-DeadLoadUserAction.ps1') | ForEach-Object { Join-Path $root.FullName $_ }
+    $ordered = @($files | Where-Object { $entryPoints -contains $_ }) + @($files | Where-Object { $entryPoints -notcontains $_ })
+    $pending = New-Object 'System.Collections.Generic.List[string]'
+    $queue = {
+        param ([string]$Target)
+        try
+        {
+            Register-DLDeleteAtRestart -Path $Target
+            $pending.Add($Target)
+        }
+        catch { Write-Warning ('{0} could not be queued for deletion at the next restart ({1}); delete it by hand.' -f $Target, $_.Exception.Message) }
+    }
+    $moved = 0
+    $inPlace = 0
+    foreach ($file in $ordered)
+    {
+        try
+        {
+            [System.IO.File]::SetAttributes($file, [System.IO.FileAttributes]::Normal)
+            [System.IO.File]::Delete($file)
+            continue
+        }
+        catch { Write-Verbose ('{0} is in use: {1}' -f $file, $_.Exception.Message) }
+        # A running image cannot be deleted but can be renamed, on the same volume.
+        $aside = Join-Path $AsideFolder ('DeadLoad-{0}.dlold' -f [guid]::NewGuid().ToString('N'))
+        try
+        {
+            [System.IO.File]::Move($file, $aside)
+            $moved++
+            & $queue $aside
+        }
+        catch
+        {
+            $inPlace++
+            & $queue $file
+        }
+    }
+    # A parent is always listed before its children, so the reverse order is deepest first.
+    $kept = 0
+    for ($i = $directories.Count - 1; $i -ge 0; $i--)
+    {
+        try { [System.IO.Directory]::Delete($directories[$i], $false) }
+        catch
+        {
+            $kept++
+            & $queue $directories[$i]
+        }
+    }
+    $row.Result = 'Removed'
+    if ($inPlace -gt 0 -or $kept -gt 0) { $row.Result = 'PendingRestart' }
+    elseif ($moved -gt 0) { $row.Result = 'MovedForRestart' }
+    $row.Pending = $pending.ToArray()
+    return [pscustomobject]$row
+}
+
+function Get-DLUserProfile
+{
+    # Local user profiles (local, domain and Microsoft Entra accounts) from the ProfileList:
+    # Sid and Path. The one place profiles are read, so tests can replace it.
+    [CmdletBinding()]
+    param ()
+
+    $seen = @{}
+    foreach ($key in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue))
+    {
+        $sid = $key.PSChildName
+        if ($sid -notmatch '^S-1-(5-21|12-1)-[0-9-]+$') { continue }
+        $path = [string]$key.GetValue('ProfileImagePath')
+        if (-not $path) { continue }
+        $path = [Environment]::ExpandEnvironmentVariables($path)
+        if ($seen.ContainsKey($path)) { continue }
+        $seen[$path] = $true
+        [pscustomobject]@{ Sid = $sid; Path = $path }
+    }
+}
+
+function Remove-DLUserDataFolder
+{
+    <#
+        .SYNOPSIS
+            Removes one profile's %LOCALAPPDATA%\DeadLoad (PurgeData, D44), acting as SYSTEM in a
+            folder the user owns.
+
+        .DESCRIPTION
+            The folder holds that user's cleanup review (analysis.json and last-cleanup.json
+            list full paths of their files), the reports and logs of their own runs, the window's
+            configuration.json and the tray's tray-state.json. The user can write anywhere in it,
+            so a path checked and then deleted could be swapped for a link in between. The tree
+            is listed first and refused whole when the profile folder, AppData, Local, the
+            DeadLoad folder or anything below is a reparse point; nothing is deleted then. Every
+            act then goes through the engine's SafeTree (D32, loaded by importing the installed
+            engine): each folder from the profile folder down is opened by handle without
+            following a reparse point and held so it cannot be renamed or replaced, and each
+            file is deleted through its own handle after the same checks. A file in use (the
+            user is signed in and has it open) is skipped and reported; folders are removed only
+            when empty.
+
+        .OUTPUTS
+            Path, Result (Absent, Removed, Partial, Refused, WhatIf), Reason.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param ([Parameter(Mandatory)] [string]$ProfilePath)
+
+    $root = Join-Path $ProfilePath 'AppData\Local\DeadLoad'
+    $row = [ordered]@{ Path = $root; Result = 'Absent'; Reason = $null }
+    if (-not [System.IO.Directory]::Exists($root)) { return [pscustomobject]$row }
+    if (-not ('DeadLoad.Native.SafeTree' -as [type])) { throw 'The engine''s SafeTree is not loaded: import the installed engine first.' }
+
+    foreach ($component in $ProfilePath, (Join-Path $ProfilePath 'AppData'), (Join-Path $ProfilePath 'AppData\Local'), $root)
+    {
+        if (Test-DLReparsePoint -Item (New-Object System.IO.DirectoryInfo $component))
+        {
+            $row.Result = 'Refused'
+            $row.Reason = '{0} is a reparse point' -f $component
+            return [pscustomobject]$row
+        }
+    }
+    $directories = New-Object 'System.Collections.Generic.List[string]'
+    $files = New-Object 'System.Collections.Generic.List[string]'
+    $stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $stack.Push((New-Object System.IO.DirectoryInfo $root))
+    while ($stack.Count -gt 0)
+    {
+        $directory = $stack.Pop()
+        $directories.Add($directory.FullName)
+        foreach ($entry in $directory.GetFileSystemInfos())
+        {
+            if (Test-DLReparsePoint -Item $entry)
+            {
+                $row.Result = 'Refused'
+                $row.Reason = '{0} is a reparse point' -f $entry.FullName
+                return [pscustomobject]$row
+            }
+            if ($entry -is [System.IO.DirectoryInfo]) { $stack.Push($entry) } else { $files.Add($entry.FullName) }
+        }
+    }
+    if (-not $PSCmdlet.ShouldProcess($root, 'Delete the per-user DeadLoad folder'))
+    {
+        $row.Result = 'WhatIf'
+        return [pscustomobject]$row
+    }
+
+    # SafeTree reports a refused act as SafeTreeException with a Reason; the method call wraps it.
+    $reasonOf = {
+        param ($ErrorRecord)
+        $exception = $ErrorRecord.Exception
+        while ($exception)
+        {
+            if ($exception.GetType().FullName -eq 'DeadLoad.Native.SafeTreeException') { return [string]$exception.Reason }
+            $exception = $exception.InnerException
+        }
+        return 'Failed'
+    }
+    $skipped = 0
+    $tree = New-Object DeadLoad.Native.SafeTree ($ProfilePath, $root)
+    try
+    {
+        foreach ($file in $files)
+        {
+            $handle = $null
+            try
+            {
+                $handle = $tree.OpenFile($file, [DeadLoad.Native.SafeTree]::AccessDelete, [DeadLoad.Native.SafeTree]::ShareNone)
+                [DeadLoad.Native.SafeTree]::Delete($handle)
+            }
+            catch
+            {
+                $reason = & $reasonOf $_
+                # Gone already is what was wanted; in use is a skip; anything else stops here.
+                if ($reason -eq 'Missing') { continue }
+                if ($reason -eq 'Locked')
+                {
+                    $skipped++
+                    continue
+                }
+                $row.Result = 'Refused'
+                $row.Reason = '{0}: {1}' -f $reason, $_.Exception.Message
+                return [pscustomobject]$row
+            }
+            finally { if ($handle) { $handle.Dispose() } }
+        }
+        for ($i = $directories.Count - 1; $i -ge 0; $i--)
+        {
+            try { [void]$tree.RemoveDirectory($directories[$i]) }
+            catch
+            {
+                $reason = & $reasonOf $_
+                if ($reason -eq 'Missing') { continue }
+                $row.Result = 'Refused'
+                $row.Reason = '{0}: {1}' -f $reason, $_.Exception.Message
+                return [pscustomobject]$row
+            }
+        }
+    }
+    finally { $tree.Dispose() }
+
+    $row.Result = 'Removed'
+    if ([System.IO.Directory]::Exists($root))
+    {
+        $row.Result = 'Partial'
+        $row.Reason = '{0} file(s) in use' -f $skipped
+    }
+    return [pscustomobject]$row
+}
+
+# Registry link check for Remove-DLUserRegistry (compiled on first use). No chain operators:
+# the repository's scripts carry none, embedded C# included.
+$script:DLRegistryLinkSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace DeadLoadInstall
+{
+    public static class RegistryLink
+    {
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] private static extern int RegOpenKeyExW(IntPtr key, string subKey, int options, int access, out IntPtr result);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] private static extern int RegQueryValueExW(IntPtr key, string name, IntPtr reserved, out int type, IntPtr data, ref int size);
+        [DllImport("advapi32.dll")] private static extern int RegCloseKey(IntPtr key);
+
+        private const int OpenLink = 0x8;       // REG_OPTION_OPEN_LINK: the key itself, not its target
+        private const int QueryValue = 0x101;   // KEY_QUERY_VALUE | KEY_WOW64_64KEY
+
+        // 1: the key is a registry link (it carries SymbolicLinkValue); 0: a plain key; -1: absent.
+        public static int State(bool users, string subKey)
+        {
+            IntPtr hive = new IntPtr(users ? unchecked((int)0x80000003) : unchecked((int)0x80000001));
+            IntPtr key;
+            int status = RegOpenKeyExW(hive, subKey, OpenLink, QueryValue, out key);
+            if (status == 2) { return -1; }
+            if (status != 0) { throw new System.ComponentModel.Win32Exception(status); }
+            try
+            {
+                int type;
+                int size = 0;
+                status = RegQueryValueExW(key, "SymbolicLinkValue", IntPtr.Zero, out type, IntPtr.Zero, ref size);
+                if (status == 0) { return 1; }
+                if (status == 234) { return 1; }
+                return 0;
+            }
+            finally { RegCloseKey(key); }
+        }
+    }
+}
+'@
+
+function Remove-DLUserRegistry
+{
+    <#
+        .SYNOPSIS
+            Removes what the tray writes to one loaded user hive (PurgeData, D44): the value
+            FirstRunDismissed in SOFTWARE\DeadLoad\Tray (D30), then SOFTWARE\DeadLoad\Tray and
+            SOFTWARE\DeadLoad when they are empty.
+
+        .DESCRIPTION
+            Only that value is deleted and only empty keys are removed, never a key tree; a key
+            on the way that is a registry link is refused, because the user can write their own
+            hive and a link would carry the delete elsewhere. SOFTWARE\Policies\DeadLoad belongs
+            to Group Policy and is never touched. Hives of users who are not signed in are not
+            loaded: loading one would lock it against that user's next sign-in.
+
+        .PARAMETER Hive
+            Users (HKEY_USERS, Root = the SID) or CurrentUser (tests: Root = a test key).
+
+        .OUTPUTS
+            Removed, Kept (the key holds other values), Absent, Refused, WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param
+    (
+        [Parameter(Mandatory)] [string]$Root,
+        [ValidateSet('Users', 'CurrentUser')] [string]$Hive = 'Users'
+    )
+
+    if (-not ('DeadLoadInstall.RegistryLink' -as [type])) { Add-Type -TypeDefinition $script:DLRegistryLinkSource }
+    $users = $Hive -eq 'Users'
+    $software = '{0}\SOFTWARE' -f $Root
+    $product = '{0}\DeadLoad' -f $software
+    $tray = '{0}\Tray' -f $product
+    foreach ($path in $software, $product, $tray)
+    {
+        $state = [DeadLoadInstall.RegistryLink]::State($users, $path)
+        if ($state -lt 0) { return 'Absent' }
+        if ($state -gt 0) { return 'Refused' }
+    }
+    if (-not $PSCmdlet.ShouldProcess(('{0}\{1}' -f $Hive, $tray), 'Remove DeadLoad''s per-user tray values')) { return 'WhatIf' }
+
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::$Hive, [Microsoft.Win32.RegistryView]::Registry64)
+    try
+    {
+        $key = $base.OpenSubKey($tray, $true)
+        if (-not $key) { return 'Absent' }
+        try
+        {
+            $key.DeleteValue('FirstRunDismissed', $false)
+            $empty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0
+        }
+        finally { $key.Dispose() }
+        if (-not $empty) { return 'Kept' }
+        $parent = $base.OpenSubKey($product, $true)
+        try
+        {
+            $parent.DeleteSubKey('Tray', $false)
+            $empty = $parent.ValueCount -eq 0 -and $parent.SubKeyCount -eq 0
+        }
+        finally { $parent.Dispose() }
+        if (-not $empty) { return 'Kept' }
+        $parent = $base.OpenSubKey($software, $true)
+        try { $parent.DeleteSubKey('DeadLoad', $false) }
+        finally { $parent.Dispose() }
+        return 'Removed'
+    }
+    finally { $base.Dispose() }
+}
+
+function Remove-DLUserData
+{
+    <#
+        .SYNOPSIS
+            PurgeData for every local profile (D44): its %LOCALAPPDATA%\DeadLoad
+            (Remove-DLUserDataFolder) and, when the user's hive is loaded (signed in), the tray's
+            per-user values (Remove-DLUserRegistry). A failure in one profile never stops the
+            others.
+
+        .OUTPUTS
+            One row per profile: Sid, Folder (Remove-DLUserDataFolder's Result), Reason,
+            Registry (Remove-DLUserRegistry's answer, NotLoaded or Failed).
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param ([object[]]$UserProfile = @(Get-DLUserProfile))
+
+    foreach ($entry in @($UserProfile))
+    {
+        if ($null -eq $entry) { continue }
+        $folder = 'Failed'
+        $reason = $null
+        try
+        {
+            $result = Remove-DLUserDataFolder -ProfilePath $entry.Path -WhatIf:$WhatIfPreference -Confirm:$false
+            $folder = $result.Result
+            $reason = $result.Reason
+        }
+        catch { $reason = $_.Exception.Message }
+
+        $registry = 'NotLoaded'
+        $loaded = [Microsoft.Win32.Registry]::Users.OpenSubKey($entry.Sid)
+        if ($loaded)
+        {
+            $loaded.Dispose()
+            try { $registry = Remove-DLUserRegistry -Root $entry.Sid -WhatIf:$WhatIfPreference -Confirm:$false }
+            catch
+            {
+                $registry = 'Failed'
+                Write-Warning ('Per-user values of {0} not removed: {1}' -f $entry.Sid, $_.Exception.Message)
+            }
+        }
+        [pscustomobject]@{ Sid = $entry.Sid; Folder = $folder; Reason = $reason; Registry = $registry }
+    }
+}
+
 function Uninstall-DLProduct
 {
     <#
@@ -1658,17 +2306,30 @@ function Uninstall-DLProduct
             Uninstalls DeadLoad: the one uninstall sequence of both packages.
 
         .DESCRIPTION
-            Removes the scheduled tasks (first, so no run starts while files go), the tray Run
-            value, the Start menu shortcuts, the event source, the setup copy, the program folder,
-            the Apps and features entry and the package's local registry values. DataPath (reports,
-            logs) and any other local settings stay unless Options.PurgeData.
-            HKLM\SOFTWARE\Policies\DeadLoad belongs to Group Policy and is never touched. A tray
-            still running in a user session holds its exe open; it is never stopped here (that
-            would interrupt the user): the rest goes and
-            the leftover is reported.
+            In order (D43):
+              1. the scheduled tasks, first, so no run starts while files go (the installed
+                 engine removes them; importing it also loads the SafeTree step 7 uses);
+              2. the tray Run value and the Start menu shortcuts, so nothing starts the tray
+                 again;
+              3. every running tray, all sessions: asked to exit through its session's exit
+                 event, stopped only when it has not left after a grace period (Stop-DLTray);
+              4. the event source and the local policy templates /InstallAdmxLocally copied,
+                 only DeadLoad's own copies (Remove-DLAdmx, D44);
+              5. the setup copy and the program folder (Remove-DLInstallTree): a file still in
+                 use is moved aside or left for the next restart to delete, never half an
+                 engine;
+              6. the Apps and features entry and the package's local registry values;
+              7. with Options.PurgeData: DataPath, every local profile's %LOCALAPPDATA%\DeadLoad
+                 and the tray's per-user values in the hives of signed-in users
+                 (Remove-DLUserData, D44). Without it, DataPath, local settings and the per-user
+                 folders stay, and the last lines say so.
+            HKLM\SOFTWARE\Policies\DeadLoad and HKCU\SOFTWARE\Policies\DeadLoad belong to Group
+            Policy and are never touched. Host lines name profiles by SID, never by user name.
 
         .OUTPUTS
-            InstallPath, Removed (the program folder is gone), DataPath, Purged.
+            InstallPath, Removed (the program folder is gone), PendingRestart (files in use stay
+            in it until the next restart deletes them), Trays (Stop-DLTray's summary), DataPath,
+            Purged, UserData (Remove-DLUserData's rows; empty without PurgeData).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param
@@ -1684,7 +2345,7 @@ function Uninstall-DLProduct
     }
     if (-not $PSCmdlet.ShouldProcess($InstallPath, 'Uninstall DeadLoad')) { return }
 
-    # The engine owns the task layout.
+    # 1. Tasks. The engine owns the task layout.
     $engineManifest = Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1'
     if (Test-Path -LiteralPath $engineManifest)
     {
@@ -1697,37 +2358,89 @@ function Uninstall-DLProduct
         Write-Warning ('{0} not found; scheduled tasks in \DeadLoad\ were not removed.' -f $engineManifest)
     }
 
+    # 2. Nothing may start the tray again.
     Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
     Write-Host ('Start menu shortcut: {0}' -f (Remove-DLStartMenuShortcut -Confirm:$false))
     Write-Host ('Start menu shortcut DeadLoad diagnostic: {0}' -f (Remove-DLStartMenuShortcut -Entry Diagnostic -Confirm:$false))
-    Write-Host ('Event source DeadLoad: {0}' -f (Unregister-DLEventSource -Confirm:$false))
 
+    # 3. Running trays, every session.
+    $trays = Stop-DLTray -InstallPath $InstallPath -Confirm:$false
+    if ($trays.Running -gt 0)
+    {
+        Write-Host ('Tray: {0} running; {1} exited when asked, {2} stopped, {3} still running.' -f $trays.Running, $trays.Exited, $trays.Stopped, $trays.Remaining)
+    }
+
+    # 4. Event source and local policy templates, while the package's copies are still there to
+    # compare with.
+    Write-Host ('Event source DeadLoad: {0}' -f (Unregister-DLEventSource -Confirm:$false))
+    $record = @()
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\DeadLoad') { $record = @((Get-Item -LiteralPath 'HKLM:\SOFTWARE\DeadLoad').GetValue('PolicyTemplates')) }
+    foreach ($row in @(Remove-DLAdmx -Source (Join-Path $InstallPath 'policy') -Record $record -Confirm:$false))
+    {
+        $said = $row.Result
+        if ($row.Reason) { $said = '{0} ({1})' -f $row.Result, $row.Reason }
+        Write-Host ('Policy template {0}: {1}' -f $row.Path, $said)
+    }
+
+    # 5. Setup copy and program folder.
     $setupResult = Remove-DLSetupCopy -Path (Join-Path $InstallPath 'setup') -Confirm:$false
     if ($setupResult -ne 'Absent') { Write-Host ('Setup copy: {0}' -f $setupResult) }
+    $pendingRestart = $false
     try
     {
-        if (Remove-DLProductTree -Path $InstallPath -Confirm:$false) { Write-Host ('Removed {0}' -f $InstallPath) }
+        $tree = Remove-DLInstallTree -Path $InstallPath -Confirm:$false
+        switch ($tree.Result)
+        {
+            'Removed' { Write-Host ('Removed {0}' -f $InstallPath) }
+            'MovedForRestart' { Write-Host ('Removed {0}; {1} file(s) in use were moved aside and are deleted at the next restart.' -f $InstallPath, $tree.Pending.Count) }
+            'PendingRestart'
+            {
+                $pendingRestart = $true
+                Write-Warning ('{0}: files in use stay until the next restart, which deletes them and the folder ({1} queued). The tasks and the Run value are gone, so nothing starts from it.' -f $InstallPath, $tree.Pending.Count)
+            }
+        }
     }
     catch
     {
-        Write-Warning ('{0} not fully removed ({1}). Remove it after the users sign out.' -f $InstallPath, $_.Exception.Message)
+        Write-Warning ('{0} not removed ({1}). Remove it by hand.' -f $InstallPath, $_.Exception.Message)
     }
 
+    # 6. Apps and features and the local registry values.
     $entry = Remove-DLUninstallEntry -Confirm:$false
     if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
     Write-Host ('HKLM\SOFTWARE\DeadLoad: {0}' -f (Remove-DLLocalRegistry -Purge:$Options.PurgeData -Confirm:$false))
 
+    # 7. Data.
     $purged = $false
+    $userData = @()
     if ($Options.PurgeData)
     {
         if (Remove-DLProductTree -Path $DataPath -Confirm:$false) { Write-Host ('Removed {0}' -f $DataPath) }
         $purged = $true
+        if ('DeadLoad.Native.SafeTree' -as [type])
+        {
+            $userData = @(Remove-DLUserData -Confirm:$false)
+            foreach ($row in $userData)
+            {
+                $said = $row.Folder
+                if ($row.Reason) { $said = '{0} ({1})' -f $row.Folder, $row.Reason }
+                Write-Host ('Per-user data of {0}: folder {1}; tray values {2}' -f $row.Sid, $said, $row.Registry)
+            }
+        }
+        else
+        {
+            Write-Warning 'The per-user %LOCALAPPDATA%\DeadLoad folders were not removed: the installed engine, whose safe delete they need, was not found.'
+        }
     }
     else
     {
         Write-Host ('{0} kept (reports and logs). Uninstall with PurgeData to remove it.' -f $DataPath)
+        Write-Host 'Each user''s %LOCALAPPDATA%\DeadLoad kept (their cleanup review, which lists file paths, and their own reports). Uninstall with PurgeData to remove it.'
     }
-    return [pscustomobject]@{ InstallPath = $InstallPath; Removed = (-not [System.IO.Directory]::Exists($InstallPath)); DataPath = $DataPath; Purged = $purged }
+    return [pscustomobject]@{
+        InstallPath = $InstallPath; Removed = (-not [System.IO.Directory]::Exists($InstallPath)); PendingRestart = $pendingRestart
+        Trays = $trays; DataPath = $DataPath; Purged = $purged; UserData = $userData
+    }
 }
 
 Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-DLProductTree, Copy-DLTree, Install-DLPayload,
@@ -1736,4 +2449,6 @@ Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-D
     Get-DLConsoleUser, Start-DLTrayForUser, Get-DLEffectiveModeText, Install-DLAdmx, Find-DLLegacyInstall, Uninstall-DLLegacyMsi,
     Remove-DLLegacyFolder, Get-DLLegacyTask, Remove-DLLegacyTask, Find-DLLegacyChocolateyPackage,
     Remove-DLLegacyChocolateyPackage, Set-DLUninstallEntry, Remove-DLUninstallEntry, Install-DLSetupCopy,
-    Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct
+    Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct,
+    Add-DLAdmxRecord, Remove-DLAdmx, Send-DLTrayExitRequest, Stop-DLTray, Remove-DLInstallTree, Remove-DLUserDataFolder,
+    Remove-DLUserRegistry, Remove-DLUserData
