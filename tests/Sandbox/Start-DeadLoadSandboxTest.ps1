@@ -173,6 +173,8 @@ foreach ($name in 'Invoke-DeadLoadSandboxAcceptance.ps1', 'Invoke-DeadLoadSandbo
 {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $in
 }
+# The documented detection script (docs/admin/DEPLOYMENT.md), as administrators run it.
+Copy-Item -LiteralPath (Join-Path $repo 'packaging\detection\Test-DeadLoadInstalled.ps1') -Destination $in
 
 $command = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\DeadLoadTest\in\Invoke-DeadLoadSandboxAcceptance.ps1 -InstallVersion {0} -UpgradeVersion {1}' -f $version, $upgrade
 $wsb = @"

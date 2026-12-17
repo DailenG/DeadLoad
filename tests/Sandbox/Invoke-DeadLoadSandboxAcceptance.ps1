@@ -16,6 +16,11 @@
         Start menu shortcuts ("DeadLoad" and "DeadLoad diagnostic") each install, repair and
         Maintenance run puts back, and the diagnostic EXE (D41) run by a standard user from a
         browser download, from an unsigned strict build (it must refuse) and from the Start menu.
+        The deployment contract (docs/admin/DEPLOYMENT.md, D45 and D46), with both packages:
+        remembered options on upgrades without arguments, a later local ReportOnly change kept,
+        forced-failure installs and upgrades (test hook DEADLOAD_TEST_INSTALL_HOOK) that roll back,
+        a forced 3010 passed through as the exit code with no restart, and the detection script
+        (64-bit and 32-bit PowerShell) after install, upgrade, repair, failure and uninstall.
         Every uninstall (D43, D44) must end with no tray running (the standard user's tray runs
         during them and must leave when asked), the local policy templates gone, and with purge
         no profile's DeadLoad folder left; a last cycle holds a file of the install open and
@@ -414,6 +419,72 @@ function Test-InstalledState
     else { Add-Check -Step $Step -Check 'tray Run value absent' -Pass ($null -eq $run) -Actual ([string]$run) }
 }
 
+# Deployment contract (docs/admin/DEPLOYMENT.md, ARCHITECTURE D45 and D46): the detection
+# script, the remembered options, the rollback and the restart exit codes.
+$detectionScript = Join-Path $InputPath 'Test-DeadLoadInstalled.ps1'
+$setupRecordKey = 'HKLM:\SOFTWARE\DeadLoad\Setup'
+
+function Test-Detection
+{
+    # The documented detection script, from 64-bit PowerShell and from 32-bit PowerShell as
+    # Intune runs it by default. Detected: exit 0 and a line on STDOUT; else nothing on STDOUT.
+    param ([string]$Step, [string]$Version, [bool]$Expected)
+    foreach ($folder in 'System32', 'SysWOW64')
+    {
+        $exe = Join-Path $env:SystemRoot ('{0}\WindowsPowerShell\v1.0\powershell.exe' -f $folder)
+        $ErrorActionPreference = 'Continue'
+        $output = (& $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $detectionScript -MinimumVersion $Version 2>$null | Out-String).Trim()
+        $exit = $LASTEXITCODE
+        $detected = $exit -eq 0 -and $output -ne ''
+        $pass = ($detected -eq $Expected) -and ($Expected -or $output -eq '')
+        Add-Check -Step $Step -Check ('detection script ({0}) says {1} for {2}' -f $folder, $(if ($Expected) { 'installed' } else { 'not installed' }), $Version) -Pass $pass -Actual ('exit {0}; "{1}"' -f $exit, $output)
+    }
+}
+
+function Get-EngineVersion
+{
+    $manifest = Join-Path $installDir 'engine\DeadLoad\DeadLoad.psd1'
+    if (-not (Test-Path -LiteralPath $manifest)) { return 'absent' }
+    return [string](Import-PowerShellDataFile -LiteralPath $manifest).ModuleVersion
+}
+
+function Get-KeyText
+{
+    # Every value of a key as text, or 'absent'.
+    param ([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return 'absent' }
+    $key = Get-Item -LiteralPath $Path
+    return ((@($key.GetValueNames()) | Sort-Object | ForEach-Object { '{0}={1}' -f $_, $key.GetValue($_) }) -join ';')
+}
+
+function Test-NoRestartStarted
+{
+    # shutdown /a cancels a pending shutdown; 1116 means none was in progress.
+    param ([string]$Step)
+    $ErrorActionPreference = 'Continue'
+    $null = & (Join-Path $env:SystemRoot 'System32\shutdown.exe') /a 2>&1
+    Add-Check -Step $Step -Check 'no restart was started (shutdown /a: none in progress)' -Pass ($LASTEXITCODE -eq 1116) -Actual ('shutdown /a exit {0}' -f $LASTEXITCODE)
+}
+
+function Test-PreviousVersionWorks
+{
+    # After a failed upgrade: the previous version's engine, values, tasks and folders, and an
+    # OnDemand run that completes with that version.
+    param ([string]$Step, [string]$Version)
+    $engine = Get-EngineVersion
+    $local = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).Version
+    Add-Check -Step $Step -Check ('engine and HKLM\SOFTWARE\DeadLoad Version are {0} again' -f $Version) -Pass ($engine -eq $Version -and $local -eq $Version) -Actual ('engine {0}; Version {1}' -f $engine, $local)
+    $siblings = @(Get-ChildItem -LiteralPath $installDir -Directory | Where-Object { $_.Name -match '\.(new|old)-' } | ForEach-Object { $_.Name })
+    Add-Check -Step $Step -Check 'no .new-/.old- folders left by the rollback' -Pass ($siblings.Count -eq 0) -Actual ($siblings -join ', ')
+    $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
+    $names = @($tasks | ForEach-Object { $_.TaskName } | Sort-Object) -join ','
+    $command = @($tasks | ForEach-Object { $_.Actions } | ForEach-Object { $_.Arguments } | Where-Object { $_ -notmatch [regex]::Escape($installDir) })
+    Add-Check -Step $Step -Check 'three tasks in \DeadLoad\, running the installed engine' -Pass ($names -eq 'Maintenance,OnDemand,PressureCheck' -and $command.Count -eq 0) -Actual ('{0}; other paths {1}' -f $names, $command.Count)
+    Add-Check -Step $Step -Check 'event source DeadLoad still registered' -Pass ([Diagnostics.EventLog]::SourceExists('DeadLoad')) -Actual ''
+    $run = Invoke-OnDemand -Step $Step
+    Add-Check -Step $Step -Check ('OnDemand completes with {0}: the previous version keeps working' -f $Version) -Pass ($run.Info.LastTaskResult -eq 0 -and $run.Last.Version -eq $Version) -Actual ('LastTaskResult {0}; Version {1}; Result {2}' -f $run.Info.LastTaskResult, $run.Last.Version, $run.Last.Result)
+}
+
 # --------------------------------------------------------------------------------------------
 $os = Get-CimInstance -ClassName Win32_OperatingSystem
 $volume = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='C:'"
@@ -613,6 +684,21 @@ Invoke-Step -Step 'AllSigned' -Body {
     }
 }
 
+Invoke-Step -Step 'ChocoFailedUpgrade' -Body {
+    # D46: an upgrade that fails after every step (test hook) rolls back; choco fails the package
+    # and keeps the previous one.
+    $ErrorActionPreference = 'Continue'
+    $env:DEADLOAD_TEST_INSTALL_HOOK = '{0}:Fail' -f $UpgradeVersion
+    try { $result = Invoke-Choco -Name 'failed-upgrade' -Arguments @('upgrade', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--no-progress') }
+    finally { $env:DEADLOAD_TEST_INSTALL_HOOK = $null }
+    Add-Check -Step 'ChocoFailedUpgrade' -Check 'choco upgrade with a forced failure exits non-zero and says it rolled back' -Pass ($result.Exit -ne 0 -and $result.Output -match 'Rolled back') -Actual ('exit {0}; {1}' -f $result.Exit, (($result.Output -split "`r?`n" | Where-Object { $_ -match 'Rolled back|forced failure' }) -join ' | '))
+    $listed = @((& $choco list --limit-output) | Where-Object { $_ -like 'deadload|*' })
+    Add-Check -Step 'ChocoFailedUpgrade' -Check ('Chocolatey still lists deadload {0}' -f $InstallVersion) -Pass (($listed -join ',') -eq ('deadload|{0}' -f $InstallVersion)) -Actual ($listed -join ',')
+    Test-PreviousVersionWorks -Step 'ChocoFailedUpgrade' -Version $InstallVersion
+    Test-Detection -Step 'ChocoFailedUpgrade' -Version $InstallVersion -Expected $true
+    Test-Detection -Step 'ChocoFailedUpgrade' -Version $UpgradeVersion -Expected $false
+}
+
 Invoke-Step -Step 'Upgrade' -Body {
     $tray = Join-Path $installDir 'tray\DeadLoadTray.exe'
     Start-Process -FilePath $tray -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir
@@ -681,6 +767,36 @@ Invoke-Step -Step 'Parameters' -Body {
     New-Item -ItemType Directory -Path $records -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $dataDir 'last-run.json') -Destination $records
     Copy-Item -Path (Join-Path $dataDir 'logs\*') -Destination $records -ErrorAction SilentlyContinue
+}
+
+Invoke-Step -Step 'ChocoRemembered' -Body {
+    # D45: the Parameters step installed with /NoTray /ReportOnly /InstallAdmxLocally; an upgrade
+    # without parameters keeps NoTray and InstallAdmxLocally, and keeps a ReportOnly value changed
+    # after the install (as the DeadLoad window writes it) instead of the remembered choice.
+    $ErrorActionPreference = 'Continue'
+    $record = Get-KeyText -Path $setupRecordKey
+    Add-Check -Step 'ChocoRemembered' -Check 'options remembered: InstallAdmxLocally=1, NoTray=1, ReportOnly=1' -Pass ($record -eq 'InstallAdmxLocally=1;NoTray=1;ReportOnly=1') -Actual $record
+    New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -Name 'ReportOnly' -Value 0 -PropertyType DWord -Force | Out-Null
+    $admx = Join-Path $env:SystemRoot 'PolicyDefinitions\DeadLoad.admx'
+    Remove-Item -LiteralPath $admx -Force
+    $result = Invoke-Choco -Name 'remembered' -Arguments @('upgrade', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--force', '--no-progress')
+    Add-Check -Step 'ChocoRemembered' -Check 'choco upgrade --force without parameters exit 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'ChocoRemembered' -Check 'remembered NoTray: tray Run value still absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    Add-Check -Step 'ChocoRemembered' -Check 'remembered InstallAdmxLocally: the removed local DeadLoad.admx is back' -Pass (Test-Path -LiteralPath $admx) -Actual $admx
+    $reportOnly = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad').ReportOnly
+    Add-Check -Step 'ChocoRemembered' -Check 'the later local ReportOnly = 0 is kept (the remembered 1 is not applied again)' -Pass ($reportOnly -eq 0) -Actual ([string]$reportOnly)
+    Add-Check -Step 'ChocoRemembered' -Check 'record unchanged' -Pass ((Get-KeyText -Path $setupRecordKey) -eq $record) -Actual (Get-KeyText -Path $setupRecordKey)
+    # The following steps expect the report-only mode the Parameters step set.
+    New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -Name 'ReportOnly' -Value 1 -PropertyType DWord -Force | Out-Null
+
+    # A restart code from the install (test hook) becomes choco's exit code; nothing restarts.
+    $env:DEADLOAD_TEST_INSTALL_HOOK = '{0}:3010' -f $UpgradeVersion
+    try { $restart = Invoke-Choco -Name 'restart-required' -Arguments @('upgrade', 'deadload', '--source', $InputPath, '--version', $UpgradeVersion, '-y', '--force', '--no-progress') }
+    finally { $env:DEADLOAD_TEST_INSTALL_HOOK = $null }
+    $listed = @((& $choco list --limit-output) | Where-Object { $_ -like 'deadload|*' })
+    Add-Check -Step 'ChocoRemembered' -Check 'a 3010 from the install: choco exits 3010 and keeps the package' -Pass ($restart.Exit -eq 3010 -and ($listed -join ',') -eq ('deadload|{0}' -f $UpgradeVersion)) -Actual ('exit {0}; listed {1}' -f $restart.Exit, ($listed -join ','))
+    Test-NoRestartStarted -Step 'ChocoRemembered'
 }
 
 Invoke-Step -Step 'WindowSettings' -Body {
@@ -815,6 +931,13 @@ Invoke-Step -Step 'Uninstall' -Body {
     $leftover = 'key absent'
     if ($key) { $leftover = 'Version {0}; InstallPath {1}; ReportOnly {2}' -f $key.Version, $key.InstallPath, $key.ReportOnly }
     Add-Check -Step 'Uninstall' -Check 'Version and InstallPath removed (ReportOnly may stay)' -Pass ($null -eq $key -or ($null -eq $key.Version -and $null -eq $key.InstallPath)) -Actual $leftover
+}
+
+Invoke-Step -Step 'ChocoUninstallDetection' -Body {
+    # After the Chocolatey uninstall: the remembered options are gone and the detection rule is
+    # false, though HKLM\SOFTWARE\DeadLoad (local ReportOnly) stays.
+    Add-Check -Step 'ChocoUninstallDetection' -Check 'uninstall removed HKLM\SOFTWARE\DeadLoad\Setup' -Pass (-not (Test-Path -LiteralPath $setupRecordKey)) -Actual (Get-KeyText -Path $setupRecordKey)
+    Test-Detection -Step 'ChocoUninstallDetection' -Version $UpgradeVersion -Expected $false
 }
 
 Invoke-Step -Step 'Purge' -Body {
@@ -1077,6 +1200,113 @@ Invoke-Step -Step 'Coexist' -Body {
     Add-Check -Step 'Coexist' -Check 'choco uninstall also removes the setup''s entry and copy' -Pass (-not (Test-Path -LiteralPath $uninstallKey) -and -not (Test-Path -LiteralPath $installDir)) -Actual ''
     Add-Check -Step 'Coexist' -Check 'choco uninstall removes the Start menu shortcut' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
     Add-Check -Step 'Coexist' -Check 'choco uninstall removes the "DeadLoad diagnostic" Start menu entry' -Pass (-not (Test-Path -LiteralPath $diagnosticShortcutPath)) -Actual $diagnosticShortcutPath
+}
+
+# Setup EXE deployment contract, on a computer without DeadLoad (Coexist removed it).
+Invoke-Step -Step 'SetupFailedFirstInstall' -Body {
+    # D46: a first install that fails after every step removes what it added and exits 60001.
+    $env:DEADLOAD_TEST_INSTALL_HOOK = '{0}:Fail' -f $InstallVersion
+    try { $result = Invoke-Setup -Name 'failed-first-install' -FilePath $setupInstall -Arguments @('-NoTray', '-InstallAdmxLocally') }
+    finally { $env:DEADLOAD_TEST_INSTALL_HOOK = $null }
+    Add-Check -Step 'SetupFailedFirstInstall' -Check 'a forced failure exits 60001' -Pass ($result.Exit -eq 60001) -Actual ('exit {0}' -f $result.Exit)
+    $tasks = @(Get-ScheduledTask -TaskPath '\DeadLoad\' -ErrorAction SilentlyContinue)
+    $version = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).Version
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    $left = @(
+        if (Test-Path -LiteralPath $installDir) { 'Program Files\DeadLoad' }
+        if (Test-Path -LiteralPath $uninstallKey) { 'Apps and features entry' }
+        if ($tasks.Count -gt 0) { '{0} task(s)' -f $tasks.Count }
+        if ($version) { 'Version ' + $version }
+        if (Test-Path -LiteralPath $setupRecordKey) { 'remembered options' }
+        if ($run) { 'tray Run value' }
+        if (Test-Path -LiteralPath $shortcutPath) { 'DeadLoad.lnk' }
+        if (Test-Path -LiteralPath $diagnosticShortcutPath) { 'DeadLoad diagnostic.lnk' }
+        if ([Diagnostics.EventLog]::SourceExists('DeadLoad')) { 'event source' }
+    )
+    Add-Check -Step 'SetupFailedFirstInstall' -Check 'nothing of the failed install is left' -Pass ($left.Count -eq 0) -Actual ($left -join ', ')
+    Test-Detection -Step 'SetupFailedFirstInstall' -Version $InstallVersion -Expected $false
+}
+
+Invoke-Step -Step 'SetupRemembered' -Body {
+    $result = Invoke-Setup -Name 'remembered-install' -FilePath $setupInstall -Arguments @('-NoTray', '-InstallAdmxLocally')
+    Add-Check -Step 'SetupRemembered' -Check ('setup {0} -NoTray -InstallAdmxLocally exits 0' -f $InstallVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $record = Get-KeyText -Path $setupRecordKey
+    Add-Check -Step 'SetupRemembered' -Check 'remembered: InstallAdmxLocally=1, NoTray=1, no ReportOnly (not chosen)' -Pass ($record -eq 'InstallAdmxLocally=1;NoTray=1') -Actual $record
+    $tray = @(Wait-Tray -TimeoutSeconds 10)
+    Add-Check -Step 'SetupRemembered' -Check '-NoTray: no tray started' -Pass ($tray.Count -eq 0) -Actual (Format-Tray $tray)
+    Test-Detection -Step 'SetupRemembered' -Version $InstallVersion -Expected $true
+    Test-Detection -Step 'SetupRemembered' -Version $UpgradeVersion -Expected $false
+}
+
+Invoke-Step -Step 'SetupFailedUpgrade' -Body {
+    # D46: an upgrade that fails after every step leaves the previous version working, with its
+    # Apps and features entry, setup copy, shortcuts and remembered options.
+    $record = Get-KeyText -Path $setupRecordKey
+    $entry = Get-KeyText -Path $uninstallKey
+    $env:DEADLOAD_TEST_INSTALL_HOOK = '{0}:Fail' -f $UpgradeVersion
+    try { $result = Invoke-Setup -Name 'failed-upgrade' -FilePath $setupUpgrade }
+    finally { $env:DEADLOAD_TEST_INSTALL_HOOK = $null }
+    Add-Check -Step 'SetupFailedUpgrade' -Check 'a forced failure exits 60001' -Pass ($result.Exit -eq 60001) -Actual ('exit {0}' -f $result.Exit)
+    Test-PreviousVersionWorks -Step 'SetupFailedUpgrade' -Version $InstallVersion
+    Add-Check -Step 'SetupFailedUpgrade' -Check 'Apps and features entry as before the upgrade' -Pass ((Get-KeyText -Path $uninstallKey) -eq $entry) -Actual (Get-KeyText -Path $uninstallKey)
+    Test-SetupEntry -Step 'SetupFailedUpgrade' -Version $InstallVersion -Exe $setupInstall
+    Add-Check -Step 'SetupFailedUpgrade' -Check 'remembered options as before' -Pass ((Get-KeyText -Path $setupRecordKey) -eq $record) -Actual (Get-KeyText -Path $setupRecordKey)
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'SetupFailedUpgrade' -Check 'tray Run value still absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    Test-Shortcut -Step 'SetupFailedUpgrade' -Check 'Start menu shortcut kept'
+    Test-DiagnosticShortcut -Step 'SetupFailedUpgrade' -Check '"DeadLoad diagnostic" Start menu entry kept'
+    Test-Detection -Step 'SetupFailedUpgrade' -Version $InstallVersion -Expected $true
+    Test-Detection -Step 'SetupFailedUpgrade' -Version $UpgradeVersion -Expected $false
+}
+
+Invoke-Step -Step 'SetupRememberedUpgrade' -Body {
+    # D45: an upgrade without arguments keeps -NoTray and -InstallAdmxLocally.
+    $admx = Join-Path $env:SystemRoot 'PolicyDefinitions\DeadLoad.admx'
+    Remove-Item -LiteralPath $admx -Force -ErrorAction SilentlyContinue
+    $result = Invoke-Setup -Name 'remembered-upgrade' -FilePath $setupUpgrade
+    Add-Check -Step 'SetupRememberedUpgrade' -Check ('setup {0} without arguments exits 0' -f $UpgradeVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered NoTray: tray Run value still absent' -Pass ($null -eq $run) -Actual ([string]$run)
+    $tray = @(Wait-Tray -TimeoutSeconds 10)
+    Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered NoTray: no tray started' -Pass ($tray.Count -eq 0) -Actual (Format-Tray $tray)
+    Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered InstallAdmxLocally: the removed local DeadLoad.admx is back' -Pass (Test-Path -LiteralPath $admx) -Actual $admx
+    Add-Check -Step 'SetupRememberedUpgrade' -Check 'log names the remembered options' -Pass ($result.Output -match 'NoTray: True, remembered' -and $result.Output -match 'InstallAdmxLocally: True, remembered') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'remembered' }) -join ' | ')
+    Test-SetupEntry -Step 'SetupRememberedUpgrade' -Version $UpgradeVersion -Exe $setupUpgrade
+    Add-Check -Step 'SetupRememberedUpgrade' -Check ('engine {0}' -f $UpgradeVersion) -Pass ((Get-EngineVersion) -eq $UpgradeVersion) -Actual (Get-EngineVersion)
+    Test-Detection -Step 'SetupRememberedUpgrade' -Version $UpgradeVersion -Expected $true
+}
+
+Invoke-Step -Step 'SetupRestartRequired' -Body {
+    # A 3010 from the install (test hook) is the setup's exit code, from the installed copy too;
+    # nothing restarts. The repair keeps the remembered options.
+    $env:DEADLOAD_TEST_INSTALL_HOOK = '{0}:3010' -f $UpgradeVersion
+    try { $result = Invoke-Setup -Name 'restart-required' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Repair') }
+    finally { $env:DEADLOAD_TEST_INSTALL_HOOK = $null }
+    Add-Check -Step 'SetupRestartRequired' -Check 'repair with a 3010 from the install exits 3010' -Pass ($result.Exit -eq 3010) -Actual ('exit {0}' -f $result.Exit)
+    Add-Check -Step 'SetupRestartRequired' -Check 'the last line asks for a restart when convenient' -Pass ($result.Output -match 'Restart the computer when convenient') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'is installed and' }) -join '')
+    Test-NoRestartStarted -Step 'SetupRestartRequired'
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'SetupRestartRequired' -Check 'repair keeps the remembered NoTray' -Pass ($null -eq $run) -Actual ([string]$run)
+    Test-Detection -Step 'SetupRestartRequired' -Version $UpgradeVersion -Expected $true
+}
+
+Invoke-Step -Step 'SetupResetOptions' -Body {
+    $result = Invoke-Setup -Name 'reset-options' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Repair', '-ResetOptions')
+    Add-Check -Step 'SetupResetOptions' -Check 'repair -ResetOptions exits 0' -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $record = Get-KeyText -Path $setupRecordKey
+    Add-Check -Step 'SetupResetOptions' -Check 'remembered options reset: InstallAdmxLocally=0, NoTray=0' -Pass ($record -eq 'InstallAdmxLocally=0;NoTray=0') -Actual $record
+    $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
+    Add-Check -Step 'SetupResetOptions' -Check 'tray Run value back' -Pass ($run -eq ('"{0}"' -f $trayExe)) -Actual ([string]$run)
+    Test-TrayStarted -Step 'SetupResetOptions'
+    Stop-Tray
+}
+
+Invoke-Step -Step 'SetupUninstallDetection' -Body {
+    $quiet = [string](Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction Stop).QuietUninstallString
+    $process = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /s /c "{0}"' -f $quiet) -NoNewWindow -Wait -PassThru
+    Add-Check -Step 'SetupUninstallDetection' -Check 'QuietUninstallString exits 0' -Pass ($process.ExitCode -eq 0) -Actual ('exit {0}' -f $process.ExitCode)
+    Add-Check -Step 'SetupUninstallDetection' -Check 'uninstall removed HKLM\SOFTWARE\DeadLoad\Setup and the Apps and features entry' -Pass (-not (Test-Path -LiteralPath $setupRecordKey) -and -not (Test-Path -LiteralPath $uninstallKey)) -Actual ('record {0}; entry {1}' -f (Get-KeyText -Path $setupRecordKey), (Get-KeyText -Path $uninstallKey))
+    Test-Detection -Step 'SetupUninstallDetection' -Version $UpgradeVersion -Expected $false
 }
 
 Invoke-Step -Step 'UninstallEdgeCases' -Body {
