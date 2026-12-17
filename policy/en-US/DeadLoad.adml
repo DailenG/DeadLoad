@@ -189,6 +189,14 @@ Enabled sets 1, Disabled sets 0. Shipped default: Enabled (1).
 Not configured: the user policy applies, else the local setting (HKLM\Software\DeadLoad\Tray), else the shipped default. Machine policy takes precedence over user policy.
 
 Registry: HKLM or HKCU\Software\Policies\DeadLoad\Tray, value AllowRequestCleanup (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
+      <string id="Tray_AllowChangeSettings">Allow changing settings in the DeadLoad window</string>
+      <string id="Tray_AllowChangeSettings_Help">The Settings page of the DeadLoad window, and its &quot;Switch to Clean&quot; button, may save changes after an administrator approves them (one prompt). Off: the window shows the settings read-only and its save refuses every change. Administrators can still change settings with Set-DeadLoadSetting, Reset-DeadLoadSetting, Enable-DeadLoadCategory and Disable-DeadLoadCategory, or with Group Policy. The window cannot change this setting itself.
+
+Enabled sets 1, Disabled sets 0. Shipped default: Enabled (1).
+
+Not configured: the user policy applies, else the local setting (HKLM\Software\DeadLoad\Tray), else the shipped default. Machine policy takes precedence over user policy.
+
+Registry: HKLM or HKCU\Software\Policies\DeadLoad\Tray, value AllowChangeSettings (REG_DWORD). A value the engine cannot use is ignored (event 3002) and the next source applies.</string>
       <string id="Tray_AllowCollectLogs">Allow &quot;Collect my logs for support&quot;</string>
       <string id="Tray_AllowCollectLogs_Help">Users may zip their recent journals and error logs.
 

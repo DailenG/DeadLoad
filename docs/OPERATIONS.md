@@ -419,6 +419,15 @@ Group Policy sets are shown locked and are refused if sent. The outcome of each 
 on the page and kept in `%ProgramData%\DeadLoad\settings` for a day. Every other setting: the
 cmdlets below.
 
+**Turn the window's editor off.** `Tray\AllowChangeSettings` = 0 (Group Policy "Allow changing
+settings in the DeadLoad window", machine or user, or locally) makes the Settings page read-only:
+every value is still shown with its source, there is no Save, the welcome card does not offer
+"Switch to Clean", and the elevated save refuses every change even if started by hand (exit 2,
+ARCHITECTURE D40). The window can never change this setting itself, so a local 0 stays until an
+administrator runs `Set-DeadLoadSetting -Name Tray\AllowChangeSettings -Value 1` (or
+`Reset-DeadLoadSetting`) or the policy is removed. The cmdlets below keep working for elevated
+administrators whatever the value.
+
 ### With the cmdlets
 
 Run them from an elevated PowerShell (Windows PowerShell 5.1 or PowerShell 7); without

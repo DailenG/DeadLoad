@@ -732,6 +732,28 @@ Describe 'Invoke-DeadLoadUserAction ApplySettings' {
         @($run.Document.changes | Where-Object { $_.status -eq 'Rejected' })[0].error | Should -Be 'Set by Group Policy.'
     }
 
+    It 'refuses every change, without loading the engine, when AllowChangeSettings is 0 (D40)' {
+        [System.IO.File]::WriteAllText($script:sb.PolicyPath, '@{ AllowChangeSettings = 0 }', (New-Object System.Text.UTF8Encoding $false))
+        $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges
+
+        $run.ExitCode | Should -Be 2
+        $run.Lines.Count | Should -Be 1
+        (Get-DLUAPropertyNames -Object $run.Result) -join ',' | Should -Be 'Action,AppliedCount,FailedCount,Message,Path,RejectedCount,Result'
+        $run.Result.Result | Should -Be 'Refused'
+        $run.Result.Message | Should -Match 'turned off in this computer''s settings'
+        $run.Result.Message | Should -Not -Match 'your administrator'
+        $run.Calls.Count | Should -Be 0
+        $run.Document.result | Should -Be 'Refused'
+        $run.Document.message | Should -Be $run.Result.Message
+        @($run.Document.changes).Count | Should -Be 0
+    }
+
+    It 'keeps CleanTemp allowed when only AllowChangeSettings is 0' {
+        [System.IO.File]::WriteAllText($script:sb.PolicyPath, '@{ AllowChangeSettings = 0 }', (New-Object System.Text.UTF8Encoding $false))
+        $run = Invoke-DLUAScript -Sandbox $script:sb -Action CleanTemp
+        $run.Result.Result | Should -Be 'Success'
+    }
+
     It 'exits 1 with Result Failed when a change could not be written' {
         $run = Invoke-DLUAApply -Sandbox $script:sb -Json $script:TwoChanges -Environment @{ DEADLOAD_STUB_APPLY = 'Failed' }
         $run.ExitCode | Should -Be 1

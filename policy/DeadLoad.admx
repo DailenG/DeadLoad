@@ -248,6 +248,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="Tray_AllowChangeSettings" class="Both" displayName="$(string.Tray_AllowChangeSettings)" explainText="$(string.Tray_AllowChangeSettings_Help)" key="Software\Policies\DeadLoad\Tray" valueName="AllowChangeSettings">
+      <parentCategory ref="Cat_Tray" />
+      <supportedOn ref="deadload:SUPPORTED_DEADLOAD_0_2" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="Tray_AllowCollectLogs" class="Both" displayName="$(string.Tray_AllowCollectLogs)" explainText="$(string.Tray_AllowCollectLogs_Help)" key="Software\Policies\DeadLoad\Tray" valueName="AllowCollectLogs">
       <parentCategory ref="Cat_Tray" />
       <supportedOn ref="deadload:SUPPORTED_DEADLOAD_0_2" />

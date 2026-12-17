@@ -158,6 +158,7 @@ Describe 'ApplySettings in the engine' {
         @{ Label = 'unknown category'; Change = @{ name = 'Categories\no.such\Enabled'; value = '1' }; Reason = '*Unknown category id*' }
         @{ Label = 'no name'; Change = @{ value = '1' }; Reason = '*names no setting*' }
         @{ Label = 'no value'; Change = @{ name = 'General\ReportOnly' }; Reason = '*no value*' }
+        @{ Label = 'the switch that gates the window itself (D40)'; Change = @{ name = 'Tray\AllowChangeSettings'; value = '1' }; Reason = '*cannot be changed from the DeadLoad window*' }
     ) {
         $outcome = Invoke-DLTestBatch -Change @([pscustomobject]$Change)
         $row = @($outcome.Changes)[0]

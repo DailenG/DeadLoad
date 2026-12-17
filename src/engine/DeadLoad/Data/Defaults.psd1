@@ -37,6 +37,7 @@
         AllowCleanTemp       = 1
         AllowRequestCleanup  = 1
         AllowCollectLogs     = 1
+        AllowChangeSettings  = 1
         LowDiskNotifications = 1
         NotifyBelowGB        = 10
         NotifyBelowPercent   = 10

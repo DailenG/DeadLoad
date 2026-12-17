@@ -507,16 +507,17 @@ Analysis replaced since review (`-AnalysisId` does not match). Exit code 2:
 {"Action":"Clean","Result":"Refused","Message":"Nothing was deleted: The analysis changed since it was reviewed; run Analyze again.","Path":null,"FreedBytes":0,"DeletedCount":0,"SkippedCount":0}
 ```
 
-Turned off by policy (`Tray.AllowCleanTemp` 0), Analyze. Exit code 0:
+Turned off by policy (`Tray.AllowCleanTemp` 0), Analyze. Exit code 0. The message names the
+source: "by Group Policy" for a policy value, "in this computer's settings" for a local one:
 
 ```json
-{"Action":"Analyze","Result":"Disabled","Message":"This action is turned off by your administrator.","Path":null,"AnalysisId":null,"EstimatedBytes":0,"ItemCount":0}
+{"Action":"Analyze","Result":"Disabled","Message":"This action is turned off by Group Policy.","Path":null,"AnalysisId":null,"EstimatedBytes":0,"ItemCount":0}
 ```
 
-Turned off by policy, Clean. Exit code 0:
+Turned off locally, Clean. Exit code 0:
 
 ```json
-{"Action":"Clean","Result":"Disabled","Message":"This action is turned off by your administrator.","Path":null,"FreedBytes":0,"DeletedCount":0,"SkippedCount":0}
+{"Action":"Clean","Result":"Disabled","Message":"This action is turned off in this computer's settings.","Path":null,"FreedBytes":0,"DeletedCount":0,"SkippedCount":0}
 ```
 
 Other refusals (exit 2, `Result` `Refused`): no `-Categories`; no `analysis.json`; an unreadable or
@@ -652,7 +653,11 @@ What the action does, in order:
    next run repairs the tasks).
 7. Writes the result file, prints one JSON line, exits.
 
-Not gated by any tray policy: the approving administrator decides. `-NoEventLog` does not apply
+Gated only by `Tray.AllowChangeSettings` (ARCHITECTURE D40): when it is 0 the whole request is
+refused before the engine loads: `Result` `Refused`, exit 2, nothing applied, `changes` empty and
+the reason in `message` ("Nothing was saved: changing settings in the DeadLoad window is turned off
+by Group Policy. ..."). `Tray\AllowChangeSettings` is not in the window's list, so a request to
+change it is rejected like any other setting outside the list. `-NoEventLog` does not apply
 (event 1004 is the audit record of the change). Tray settings read as user policy are those of the
 elevated account; the window locks the signed-in user's own user policy values itself.
 
@@ -660,7 +665,7 @@ elevated account; the window locks the signed-in user's own user policy values i
 |---|---|---|
 | 0 | `Success` | Every change applied (or was already set). |
 | 2 | `Partial` | Some changes applied, some rejected. |
-| 2 | `Refused` | Every change rejected, or none sent; nothing changed. |
+| 2 | `Refused` | Every change rejected, none sent, or `Tray.AllowChangeSettings` is 0; nothing changed. |
 | 1 | `Failed` | The request failed as a whole (decode, folder, not elevated, module), or a change could not be written; the rows say which applied. |
 
 stdout (not seen by the window, which cannot redirect an elevated process): `Action`, `Result`,

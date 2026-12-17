@@ -30,8 +30,8 @@
                        (event 1004 each; one re-apply of the scheduled tasks) and writes the
                        outcome of every change to -OutputPath. Needs an elevated administrator.
                        Only the settings the window offers are accepted; a setting Group Policy
-                       sets, or an invalid value, is rejected. Not gated by the tray policy:
-                       the approving administrator decides.
+                       sets, or an invalid value, is rejected. Tray.AllowChangeSettings 0 refuses
+                       the whole request (D40); the cmdlets stay available to administrators.
         Tray.AllowCleanTemp gates CleanTemp, Analyze and Clean: every way a user cleans their
         own files.
 
@@ -41,9 +41,9 @@
         (Analyze), DeletedCount, SkippedCount (Clean), EngineVersion, SettingCount,
         RejectedCount (Configuration), AppliedCount, RejectedCount, FailedCount (ApplySettings).
         Prose goes to the verbose stream. Exit code 0 when the action was handled (whatever its
-        Result), 2 when Clean was refused (Result Refused) or ApplySettings rejected a change
-        (Result Partial or Refused), 1 when the script itself failed or ApplySettings could not
-        write a change (Result Failed).
+        Result), 2 when Clean was refused (Result Refused) or ApplySettings rejected a change or
+        the whole request (Result Partial or Refused), 1 when the script itself failed or
+        ApplySettings could not write a change (Result Failed).
 
     .PARAMETER Action
         CleanTemp, CollectLogs, Analyze, Clean, Configuration or ApplySettings.
@@ -119,16 +119,18 @@ $ErrorActionPreference = 'Stop'
 # values this script needs. Kept here because the script must answer even when the module
 # cannot be loaded (a Disabled action never imports it).
 $script:TrayDefaults = [ordered]@{
-    AllowCleanTemp   = 1
-    AllowCollectLogs = 1
-    CollectDays      = 7
-    SupportShare     = ''
+    AllowCleanTemp      = 1
+    AllowCollectLogs    = 1
+    AllowChangeSettings = 1
+    CollectDays         = 7
+    SupportShare        = ''
 }
 $script:TraySchema = @{
-    AllowCleanTemp   = @{ Type = 'Bool' }
-    AllowCollectLogs = @{ Type = 'Bool' }
-    CollectDays      = @{ Type = 'Int'; Min = 1; Max = 365 }
-    SupportShare     = @{ Type = 'String' }
+    AllowCleanTemp      = @{ Type = 'Bool' }
+    AllowCollectLogs    = @{ Type = 'Bool' }
+    AllowChangeSettings = @{ Type = 'Bool' }
+    CollectDays         = @{ Type = 'Int'; Min = 1; Max = 365 }
+    SupportShare        = @{ Type = 'String' }
 }
 
 function ConvertTo-DLUASetting
@@ -268,6 +270,15 @@ function Get-DLUATrayPolicy
     }
     $effective['Sources'] = $sources
     return [pscustomobject]$effective
+}
+
+function Get-DLUASourceText
+{
+    # Where a tray value came from, for a message: never "your administrator" on a standalone PC.
+    param ([string]$Source)
+
+    if ($Source -eq 'Policy' -or $Source -eq 'UserPolicy') { return 'by Group Policy' }
+    return 'in this computer''s settings'
 }
 
 function Write-DLUAEvent
@@ -747,9 +758,28 @@ try
     $policy = $null
     $disabled = $false
     # Configuration only reads the effective configuration, policy included: no switch gates it.
-    # ApplySettings runs elevated for an administrator who approved it: the tray policy, which
-    # governs what users do with their own files, does not gate it.
-    if ($Action -ne 'Configuration' -and $Action -ne 'ApplySettings')
+    # ApplySettings runs elevated for an administrator who approved it; only AllowChangeSettings
+    # gates it (D40), so a stale window, or the command line started by hand, cannot save what
+    # the setting turned off.
+    if ($Action -eq 'ApplySettings')
+    {
+        $policy = Get-DLUATrayPolicy
+        if ([int]$policy.AllowChangeSettings -ne 1)
+        {
+            $disabled = $true
+            $result.Result = 'Refused'
+            $result.Message = 'Nothing was saved: changing settings in the DeadLoad window is turned off {0}. An administrator can still use Set-DeadLoadSetting.' -f (Get-DLUASourceText -Source $policy.Sources['AllowChangeSettings'])
+            $exitCode = 2
+            Write-Verbose ('ApplySettings refused: AllowChangeSettings 0 ({0}).' -f $policy.Sources['AllowChangeSettings'])
+            # The tray reads the outcome from the file: an elevated process's stdout does not reach it.
+            if ($OutputPath)
+            {
+                Write-DLUAJsonFile -Path $OutputPath -Document (New-DLUAApplyDocument -Result $result -Module $null) -ParentMustExist
+                $result.Path = $OutputPath
+            }
+        }
+    }
+    elseif ($Action -ne 'Configuration')
     {
         $policy = Get-DLUATrayPolicy
         # The review flow cleans the user's own files, as CleanTemp does: one policy gates both.
@@ -759,7 +789,7 @@ try
         {
             $disabled = $true
             $result.Result = 'Disabled'
-            $result.Message = 'This action is turned off by your administrator.'
+            $result.Message = 'This action is turned off {0}.' -f (Get-DLUASourceText -Source $policy.Sources[$allowName])
             Write-Verbose ('{0} disabled by {1}.' -f $Action, $policy.Sources[$allowName])
         }
     }

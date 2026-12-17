@@ -205,7 +205,7 @@ function ConvertFrom-DLCustomTarget
             # D22: an administrator's own target is offered in the user's review unselected; a
             # target whose action is not Delete is not offered at all (Test-DLReviewCategory).
             Id = ('custom.{0}' -f $Name); Risk = 'Review'; Scope = $scope; Unit = $unit; Recurse = ($fields['Recurse'] -eq '1'); Guarded = $true
-            DisplayName = $Name; Description = ('Files your administrator added to DeadLoad ({0}).' -f $path)
+            DisplayName = $Name; Description = ('Files added to DeadLoad as a custom target in this computer''s settings or Group Policy ({0}).' -f $path)
             Roots = @($path); Include = $include; Custom = $true
             Settings = @{ Enabled = 1; AgeDays = $age; AgeBasis = 'Newest'; RoutineAction = $action; MinAgeHours = 24 }
         }
