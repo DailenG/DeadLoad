@@ -29,9 +29,20 @@ $script:DLDefaultUninstallRoots = @(
 $script:DLSidSystem = 'S-1-5-18'
 $script:DLSidAdministrators = 'S-1-5-32-544'
 $script:DLSidUsers = 'S-1-5-32-545'
-$script:DLPackageSwitches = @('NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData')
+$script:DLPackageSwitches = @('NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData', 'ResetOptions')
 # Apps and features entry the setup EXE writes (64-bit view; the installers refuse a 32-bit host).
 $script:DLUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DeadLoad'
+# Machine locations Install-DLProduct changes. Module variables rather than literals in the
+# sequence, so the tests can point one install at a %TEMP% sandbox and an HKCU test key.
+$script:DLLocalKey = 'HKLM:\SOFTWARE\DeadLoad'
+# The install options both packages remember for upgrades and repairs (ARCHITECTURE D45).
+$script:DLSetupOptionsKey = 'HKLM:\SOFTWARE\DeadLoad\Setup'
+$script:DLRememberedOptions = @('NoTray', 'InstallAdmxLocally')
+$script:DLRunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$script:DLRunValueName = 'DeadLoadTray'
+$script:DLPolicyDefinitions = Join-Path $env:SystemRoot 'PolicyDefinitions'
+# Test-only failure and restart injection (Get-DLInstallTestHook); never set on a real machine.
+$script:DLTestHookVariable = 'DEADLOAD_TEST_INSTALL_HOOK'
 $script:DLSetupExeName = 'DeadLoad-Setup.exe'
 $script:DLProjectUrl = 'https://github.com/DailenG/DeadLoad'
 # The tray's switch that opens the DeadLoad window (docs/design/ENGINE-UI-CONTRACT.md section 12).
@@ -72,14 +83,17 @@ function Get-DLPackageOptions
     <#
         .SYNOPSIS
             Normalizes Chocolatey package parameters (Get-PackageParameters output) into
-            NoTray, ReportOnly, InstallAdmxLocally and PurgeData.
+            NoTray, ReportOnly, InstallAdmxLocally, PurgeData and ResetOptions, plus Explicit:
+            the names the administrator gave.
 
         .DESCRIPTION
             A bare switch (/NoTray) arrives as the string 'true'. Names are case-insensitive.
             An unknown name is a warning (a typo must not fail a fleet upgrade); an unreadable
             value is an error (a switch must never be guessed). ReportOnly is $null when not
             given, because /ReportOnly:0 (clear the local value) must differ from leaving an
-            administrator's value alone; the others are $false when not given.
+            administrator's value alone; the others are $false when not given. Explicit tells a
+            given /NoTray:false from an absent /NoTray: only a given value overrides the option
+            an earlier install remembered (D45, Resolve-DLInstallOptions).
     #>
     [CmdletBinding()]
     param ([System.Collections.IDictionary]$Parameters = @{})
@@ -87,6 +101,7 @@ function Get-DLPackageOptions
     $options = [ordered]@{}
     foreach ($name in $script:DLPackageSwitches) { $options[$name] = $false }
     $options['ReportOnly'] = $null
+    $explicit = New-Object 'System.Collections.Generic.List[string]'
 
     foreach ($key in @($Parameters.Keys))
     {
@@ -97,12 +112,14 @@ function Get-DLPackageOptions
             continue
         }
         $value = $Parameters[$key]
+        if (-not $explicit.Contains($match)) { $explicit.Add($match) }
         if ($value -is [bool]) { $options[$match] = $value; continue }
         $text = ([string]$value).Trim()
         if (@('', 'true', '1', 'yes') -contains $text) { $options[$match] = $true }
         elseif (@('false', '0', 'no') -contains $text) { $options[$match] = $false }
         else { throw ('Package parameter /{0} has an unreadable value: {1}' -f $match, $text) }
     }
+    $options['Explicit'] = $explicit.ToArray()
     return [pscustomobject]$options
 }
 
@@ -286,15 +303,24 @@ function Install-DLPayload
             kept. When a folder cannot be renamed because a file in it is in use, it is updated
             file by file instead (Update-DLTreeInPlace). Idempotent.
 
+        .PARAMETER Journal
+            Install-DLProduct's rollback journal (D46). Each folder changed is added to it as
+            soon as it is in place, and the previous copy is kept as <name>.old-<id> (an
+            in-place update first copies the folder there) instead of being deleted, so
+            Restore-DLPayload can put it back if a later step fails; Complete-DLPayload deletes
+            the kept copies once the whole install succeeded.
+
         .OUTPUTS
-            One row per folder: Folder, Path, Mode (Created, Replaced, InPlace, Missing, WhatIf).
+            One row per folder: Folder, Path, Mode (Created, Replaced, InPlace, Missing, WhatIf)
+            and Previous (the kept copy, with -Journal only).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param
     (
         [Parameter(Mandatory)] [string]$Source,
         [Parameter(Mandatory)] [string]$Destination,
-        [string[]]$Folder = @('engine', 'tray', 'policy', 'tools')
+        [string[]]$Folder = @('engine', 'tray', 'policy', 'tools'),
+        [System.Collections.Generic.List[object]]$Journal
     )
 
     if (-not [System.IO.Directory]::Exists($Source)) { throw ('Payload not found: {0}' -f $Source) }
@@ -338,9 +364,19 @@ function Install-DLPayload
             catch
             {
                 Write-Verbose ('{0} could not be swapped ({1}); updating in place.' -f $target, $_.Exception.Message)
+                # The rename failed, so $old does not exist: with a journal, the current
+                # content is copied there first, as the copy a rollback puts back.
+                $previous = $null
+                if ($null -ne $Journal)
+                {
+                    Copy-DLTree -Source $target -Destination $old
+                    $previous = $old
+                }
                 Update-DLTreeInPlace -Source $staging -Destination $target
                 [void](Remove-DLProductTree -Path $staging -Confirm:$false)
-                [pscustomobject]@{ Folder = $name; Path = $target; Mode = 'InPlace' }
+                $row = [pscustomobject]@{ Folder = $name; Path = $target; Mode = 'InPlace'; Previous = $previous }
+                if ($null -ne $Journal) { $Journal.Add($row) }
+                $row
                 continue
             }
         }
@@ -351,12 +387,96 @@ function Install-DLPayload
             if ($old) { [System.IO.Directory]::Move($old, $target) }
             throw
         }
-        if ($old)
+        $row = [pscustomobject]@{ Folder = $name; Path = $target; Mode = $mode; Previous = $null }
+        if ($null -ne $Journal)
+        {
+            $row.Previous = $old
+            $Journal.Add($row)
+        }
+        elseif ($old)
         {
             try { [void](Remove-DLProductTree -Path $old -Confirm:$false) }
             catch { Write-Warning ('Old copy kept at {0}: {1}' -f $old, $_.Exception.Message) }
         }
-        [pscustomobject]@{ Folder = $name; Path = $target; Mode = $mode }
+        $row
+    }
+}
+
+function Restore-DLPayload
+{
+    <#
+        .SYNOPSIS
+            Puts back the program folders a failed install or upgrade changed (D46), from the
+            rows Install-DLPayload added to the journal, newest first.
+
+        .DESCRIPTION
+            Created: the new folder is deleted (Remove-DLProductTree). Replaced: the new folder
+            is renamed aside as <name>.new-<id> and the kept previous copy renamed back, then
+            the new one is deleted; when the new folder cannot be renamed (a file in it is in
+            use), the previous copy is written over it file by file (Update-DLTreeInPlace).
+            InPlace: the previous copy is written back file by file. A kept copy that cannot be
+            deleted stays as <name>.old-<id> or <name>.new-<id>, which the next install removes
+            (Remove-DLStaleUpgradeItems). Throws on the first folder it cannot restore.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    param ([Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]]$Journal)
+
+    for ($i = $Journal.Count - 1; $i -ge 0; $i--)
+    {
+        $row = $Journal[$i]
+        if (-not $PSCmdlet.ShouldProcess($row.Path, ('Restore the previous {0} folder' -f $row.Folder))) { continue }
+        $leftover = $null
+        if ($row.Mode -eq 'Created')
+        {
+            $leftover = $row.Path
+        }
+        elseif ($row.Mode -eq 'Replaced')
+        {
+            $aside = Join-Path (Split-Path -Path $row.Path -Parent) ('{0}.new-{1}' -f $row.Folder, [guid]::NewGuid().ToString('N'))
+            $swapped = $false
+            try
+            {
+                [System.IO.Directory]::Move($row.Path, $aside)
+                $swapped = $true
+            }
+            catch { Write-Verbose ('{0} could not be renamed ({1}); restoring file by file.' -f $row.Path, $_.Exception.Message) }
+            if ($swapped)
+            {
+                [System.IO.Directory]::Move($row.Previous, $row.Path)
+                $leftover = $aside
+            }
+            else
+            {
+                Update-DLTreeInPlace -Source $row.Previous -Destination $row.Path
+                $leftover = $row.Previous
+            }
+        }
+        elseif ($row.Mode -eq 'InPlace' -and $row.Previous)
+        {
+            Update-DLTreeInPlace -Source $row.Previous -Destination $row.Path
+            $leftover = $row.Previous
+        }
+        if ($leftover)
+        {
+            try { [void](Remove-DLProductTree -Path $leftover -Confirm:$false) }
+            catch { Write-Warning ('Kept {0} (the next install removes it): {1}' -f $leftover, $_.Exception.Message) }
+        }
+        Write-Host ('{0}: restored ({1})' -f $row.Folder, $row.Mode)
+    }
+}
+
+function Complete-DLPayload
+{
+    # After a successful install: deletes the previous copies Install-DLPayload kept for a
+    # rollback. One still in use (a running tray's folder) stays and goes at the next install.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]]$Journal)
+
+    foreach ($row in $Journal)
+    {
+        if (-not $row.Previous) { continue }
+        try { [void](Remove-DLProductTree -Path $row.Previous -Confirm:$false) }
+        catch { Write-Warning ('Old copy kept at {0}: {1}' -f $row.Previous, $_.Exception.Message) }
     }
 }
 
@@ -996,7 +1116,9 @@ function Uninstall-DLLegacyMsi
         .SYNOPSIS
             Silently uninstalls the legacy MSI. 0 and 1605 (not installed) are success; 3010
             (restart required) is success with a warning and no restart (a restart is a
-            separate, user-impacting decision); anything else fails the install.
+            separate, user-impacting decision); 1641 (Windows Installer reports it started a
+            restart, which /norestart should prevent) is success with a warning; anything else
+            fails the install. Install-DLProduct passes 3010 and 1641 on as its RestartExitCode.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param
@@ -1017,6 +1139,11 @@ function Uninstall-DLLegacyMsi
         {
             Write-Warning ('Legacy MSI {0} removed; Windows reports a restart is required (3010). No restart was started.' -f $ProductCode)
             return 'RemovedRestartRequired'
+        }
+        1641
+        {
+            Write-Warning ('Legacy MSI {0} removed; Windows Installer reports that it started a restart (1641). DeadLoad itself never restarts the computer.' -f $ProductCode)
+            return 'RemovedRestartInitiated'
         }
         default { throw ('msiexec /x {0} failed with exit code {1}.' -f $ProductCode, $code) }
     }
@@ -1439,21 +1566,494 @@ function Remove-DLSetupCopy
     return $result
 }
 
+function Get-DLOptionValue
+{
+    # One option of an options object, or Default when the object has no such property (an
+    # object a caller built by hand; StrictMode would throw on the missing property).
+    param ([Parameter(Mandatory)] [psobject]$Options, [Parameter(Mandatory)] [string]$Name, $Default = $null)
+
+    # The comma keeps an empty Explicit list a list: returned bare, it would arrive as $null.
+    $property = $Options.PSObject.Properties[$Name]
+    if ($property) { return , $property.Value }
+    return , $Default
+}
+
+function Read-DLSetupOptions
+{
+    <#
+        .SYNOPSIS
+            The install options an earlier install remembered (D45): NoTray and
+            InstallAdmxLocally ($true or $false), ReportOnly ($true, $false, or $null when the
+            administrator never chose it). $null when nothing is remembered.
+    #>
+    [CmdletBinding()]
+    param ([string]$Path = $script:DLSetupOptionsKey)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $key = Get-Item -LiteralPath $Path
+    $result = [ordered]@{}
+    foreach ($name in @($script:DLRememberedOptions) + 'ReportOnly')
+    {
+        # A value of another type than DWORD is not one this module wrote: not remembered.
+        $value = $key.GetValue($name)
+        $result[$name] = $null
+        if ($value -is [int]) { $result[$name] = ($value -ne 0) }
+    }
+    return [pscustomobject]$result
+}
+
+function Write-DLSetupOptions
+{
+    <#
+        .SYNOPSIS
+            Remembers the install options (D45) under HKLM\SOFTWARE\DeadLoad\Setup: NoTray and
+            InstallAdmxLocally always (REG_DWORD 0 or 1), ReportOnly only when Record.ReportOnly
+            is not $null (an explicit choice); otherwise an earlier ReportOnly value is removed.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([string]$Path = $script:DLSetupOptionsKey, [Parameter(Mandatory)] [psobject]$Record)
+
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remember the install options')) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { $null = New-Item -Path $Path -Force }
+    foreach ($name in $script:DLRememberedOptions)
+    {
+        $null = New-ItemProperty -LiteralPath $Path -Name $name -Value ([int][bool]$Record.$name) -PropertyType DWord -Force
+    }
+    if ($null -ne $Record.ReportOnly) { $null = New-ItemProperty -LiteralPath $Path -Name 'ReportOnly' -Value ([int][bool]$Record.ReportOnly) -PropertyType DWord -Force }
+    elseif ($null -ne (Get-Item -LiteralPath $Path).GetValue('ReportOnly')) { Remove-ItemProperty -LiteralPath $Path -Name 'ReportOnly' }
+}
+
+function Remove-DLSetupOptions
+{
+    <#
+        .SYNOPSIS
+            Uninstall: forgets the remembered install options (D45), so a later install starts
+            from its own arguments. Returns Removed, Absent or WhatIf.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([string]$Path = $script:DLSetupOptionsKey)
+
+    if ($Path -match '\\Policies(\\|$)') { throw ('Refused: {0} is a policy key.' -f $Path) }
+    if (-not (Test-Path -LiteralPath $Path)) { return 'Absent' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Forget the remembered install options')) { return 'WhatIf' }
+    Remove-Item -LiteralPath $Path -Force
+    return 'Removed'
+}
+
+function Get-DLInferredOptions
+{
+    # An upgrade from a version that remembered nothing (0.2.0 and earlier): NoTray when the
+    # tray's Run value is missing, InstallAdmxLocally when DeadLoad.admx is in the local
+    # PolicyDefinitions folder; what the previous install was given, read from what it left.
+    [CmdletBinding()]
+    param ([string]$RunKey = $script:DLRunKey, [string]$PolicyDefinitions = $script:DLPolicyDefinitions)
+
+    $run = $null
+    if (Test-Path -LiteralPath $RunKey) { $run = (Get-Item -LiteralPath $RunKey).GetValue($script:DLRunValueName) }
+    return [pscustomobject]@{
+        NoTray = ($null -eq $run)
+        InstallAdmxLocally = [System.IO.File]::Exists((Join-Path $PolicyDefinitions 'DeadLoad.admx'))
+        ReportOnly = $null
+    }
+}
+
+function Resolve-DLInstallOptions
+{
+    <#
+        .SYNOPSIS
+            The options an install, upgrade or repair applies, and the record it leaves (D45).
+
+        .DESCRIPTION
+            NoTray and InstallAdmxLocally: an argument given in this run wins (Options.Explicit
+            names them; an options object without Explicit counts as all given); otherwise the
+            remembered value (Recorded), otherwise what the previous install left (Inferred, an
+            upgrade from a version that remembered nothing), otherwise off. ResetOptions ignores
+            the remembered and inferred values.
+
+            ReportOnly: only an argument given in this run (or the setup's first-install
+            question) changes the local value. A remembered ReportOnly is never applied again:
+            after the install the local value is the live setting that the DeadLoad window and
+            Set-DeadLoadSetting change, and an upgrade must not silently undo such a change. The
+            record keeps the last explicit ReportOnly as the deployment's choice; ResetOptions
+            drops it.
+
+        .OUTPUTS
+            NoTray, ReportOnly, InstallAdmxLocally, PurgeData (what Install-DLProduct applies),
+            Source (per remembered option: Argument, Remembered, Inferred or Default) and Record
+            (what Write-DLSetupOptions keeps).
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [psobject]$Options, [psobject]$Recorded, [psobject]$Inferred)
+
+    $explicit = Get-DLOptionValue -Options $Options -Name 'Explicit' -Default $null
+    $handBuilt = $null -eq $explicit
+    $explicit = @($explicit)
+    $reset = [bool](Get-DLOptionValue -Options $Options -Name 'ResetOptions' -Default $false)
+    $reportOnly = Get-DLOptionValue -Options $Options -Name 'ReportOnly'
+
+    $applied = [ordered]@{}
+    $source = @{}
+    foreach ($name in $script:DLRememberedOptions)
+    {
+        if ($handBuilt -or $explicit -contains $name)
+        {
+            $applied[$name] = [bool](Get-DLOptionValue -Options $Options -Name $name -Default $false)
+            $source[$name] = 'Argument'
+        }
+        elseif (-not $reset -and $null -ne $Recorded -and $null -ne $Recorded.$name)
+        {
+            $applied[$name] = [bool]$Recorded.$name
+            $source[$name] = 'Remembered'
+        }
+        elseif (-not $reset -and $null -ne $Inferred)
+        {
+            $applied[$name] = [bool]$Inferred.$name
+            $source[$name] = 'Inferred'
+        }
+        else
+        {
+            $applied[$name] = $false
+            $source[$name] = 'Default'
+        }
+    }
+
+    $recordedReportOnly = $reportOnly
+    if ($null -eq $recordedReportOnly -and -not $reset -and $null -ne $Recorded) { $recordedReportOnly = $Recorded.ReportOnly }
+    return [pscustomobject]@{
+        NoTray = $applied['NoTray']
+        ReportOnly = $reportOnly
+        InstallAdmxLocally = $applied['InstallAdmxLocally']
+        PurgeData = [bool](Get-DLOptionValue -Options $Options -Name 'PurgeData' -Default $false)
+        Source = $source
+        Record = [pscustomobject]@{ NoTray = $applied['NoTray']; InstallAdmxLocally = $applied['InstallAdmxLocally']; ReportOnly = $recordedReportOnly }
+    }
+}
+
+function Get-DLRegistrySnapshot
+{
+    # The values of one key (every value, or only -Name), with their kinds, for a rollback.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Path, [string[]]$Name)
+
+    $values = New-Object 'System.Collections.Generic.List[object]'
+    $exists = Test-Path -LiteralPath $Path
+    if ($exists)
+    {
+        $key = Get-Item -LiteralPath $Path
+        foreach ($valueName in $key.GetValueNames())
+        {
+            if (-not $valueName) { continue }
+            if ($Name -and $Name -notcontains $valueName) { continue }
+            # Unexpanded: an ExpandString value must come back as it was written.
+            $value = $key.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $values.Add([pscustomobject]@{ Name = $valueName; Kind = [string]$key.GetValueKind($valueName); Value = $value })
+        }
+    }
+    return [pscustomobject]@{ Path = $Path; Exists = $exists; Name = $Name; Values = $values.ToArray() }
+}
+
+function Restore-DLRegistrySnapshot
+{
+    <#
+        .SYNOPSIS
+            Puts a key back as Get-DLRegistrySnapshot saw it.
+
+        .DESCRIPTION
+            With the snapshot's Name list only those values are restored (written back or
+            removed): the key holds other settings, which are left alone; the key itself goes
+            only when it did not exist before and is empty now. Without it the whole key is
+            restored: values it did not have are removed, and a key that did not exist is
+            deleted (such keys have no subkeys).
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([Parameter(Mandatory)] [psobject]$Snapshot)
+
+    $path = $Snapshot.Path
+    if (-not $PSCmdlet.ShouldProcess($path, 'Restore registry values')) { return }
+    $saved = @{}
+    foreach ($value in $Snapshot.Values) { $saved[$value.Name] = $value }
+
+    if ($Snapshot.Name)
+    {
+        if ($saved.Count -gt 0 -and -not (Test-Path -LiteralPath $path)) { $null = New-Item -Path $path -Force }
+        if (-not (Test-Path -LiteralPath $path)) { return }
+        foreach ($name in $Snapshot.Name)
+        {
+            if ($saved.ContainsKey($name)) { $null = New-ItemProperty -LiteralPath $path -Name $name -Value $saved[$name].Value -PropertyType $saved[$name].Kind -Force }
+            elseif (@((Get-Item -LiteralPath $path).GetValueNames()) -contains $name) { Remove-ItemProperty -LiteralPath $path -Name $name }
+        }
+        $key = Get-Item -LiteralPath $path
+        if (-not $Snapshot.Exists -and $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -LiteralPath $path -Force }
+        return
+    }
+
+    if (-not $Snapshot.Exists)
+    {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        return
+    }
+    if (-not (Test-Path -LiteralPath $path)) { $null = New-Item -Path $path -Force }
+    foreach ($name in @((Get-Item -LiteralPath $path).GetValueNames()))
+    {
+        if ($name -and -not $saved.ContainsKey($name)) { Remove-ItemProperty -LiteralPath $path -Name $name }
+    }
+    foreach ($value in $Snapshot.Values) { $null = New-ItemProperty -LiteralPath $path -Name $value.Name -Value $value.Value -PropertyType $value.Kind -Force }
+}
+
+function Get-DLFileSnapshot
+{
+    # The content of files an install step may create or overwrite outside the program folder
+    # (Start menu shortcuts, local policy templates), for a rollback. A reparse point is not
+    # read, and Restore-DLFileSnapshot leaves it alone.
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [AllowEmptyCollection()] [string[]]$Path)
+
+    foreach ($file in $Path)
+    {
+        $bytes = $null
+        $link = $false
+        $written = $null
+        if ([System.IO.File]::Exists($file))
+        {
+            $info = New-Object System.IO.FileInfo $file
+            if (Test-DLReparsePoint -Item $info) { $link = $true }
+            else
+            {
+                $bytes = [System.IO.File]::ReadAllBytes($file)
+                $written = $info.LastWriteTimeUtc
+            }
+        }
+        [pscustomobject]@{ Path = $file; Bytes = $bytes; Written = $written; Link = $link }
+    }
+}
+
+function Restore-DLFileSnapshot
+{
+    <#
+        .SYNOPSIS
+            Puts files back as Get-DLFileSnapshot saw them: the saved content is written under a
+            temporary name in the same folder and renamed into place, with its old write time; a
+            file that still has the saved content is left alone; a file that did not exist is
+            deleted by its full path. Reparse points (the file or its folder) are refused.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param ([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]]$Snapshot)
+
+    foreach ($entry in $Snapshot)
+    {
+        if ($entry.Link) { continue }
+        if (-not $PSCmdlet.ShouldProcess($entry.Path, 'Restore the file')) { continue }
+        $folder = Split-Path -Path $entry.Path -Parent
+        if ([System.IO.Directory]::Exists($folder) -and (Test-DLReparsePoint -Item (New-Object System.IO.DirectoryInfo $folder))) { throw ('Refused: {0} is a reparse point.' -f $folder) }
+        $exists = [System.IO.File]::Exists($entry.Path)
+        if ($exists -and (Test-DLReparsePoint -Item (New-Object System.IO.FileInfo $entry.Path))) { throw ('Refused: {0} is a reparse point.' -f $entry.Path) }
+        if ($null -eq $entry.Bytes)
+        {
+            if ($exists) { [System.IO.File]::Delete($entry.Path) }
+            continue
+        }
+        if ($exists -and (New-Object System.IO.FileInfo $entry.Path).Length -eq $entry.Bytes.Length)
+        {
+            # Small files (shortcuts, policy templates): comparing their Base64 text is enough.
+            if ([System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($entry.Path)) -eq [System.Convert]::ToBase64String([byte[]]$entry.Bytes)) { continue }
+        }
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        $temporary = Join-Path $folder ('{0}.{1}.dltmp' -f [System.IO.Path]::GetFileName($entry.Path), [guid]::NewGuid().ToString('N'))
+        try
+        {
+            [System.IO.File]::WriteAllBytes($temporary, [byte[]]$entry.Bytes)
+            [System.IO.File]::SetLastWriteTimeUtc($temporary, $entry.Written)
+            if ($exists) { [System.IO.File]::Replace($temporary, $entry.Path, [NullString]::Value) }
+            else { [System.IO.File]::Move($temporary, $entry.Path) }
+        }
+        finally
+        {
+            if ([System.IO.File]::Exists($temporary)) { [System.IO.File]::Delete($temporary) }
+        }
+    }
+}
+
+function Test-DLEventSource
+{
+    # The one place the event source is looked up for a rollback, so tests can replace it
+    # (SourceExists needs administrator rights: it scans every log, including Security).
+    [CmdletBinding()]
+    param ([string]$Source = 'DeadLoad')
+
+    return [System.Diagnostics.EventLog]::SourceExists($Source)
+}
+
+function Get-DLInstallTestHook
+{
+    <#
+        .SYNOPSIS
+            The test path of the install (tests\Packaging.Tests.ps1 and tests\Sandbox only):
+            DEADLOAD_TEST_INSTALL_HOOK=<version>:<action> in the installer's environment.
+
+        .DESCRIPTION
+            Fail: the install of exactly <version> fails after every step but the tray start,
+            to prove the rollback (D46). 3010 or 1641: it reports that restart code as if a step
+            had, to prove the exit code pass-through (no restart is started either way). The
+            version must equal the version being installed, so a value left behind cannot touch
+            any other install; a value in another form is ignored with a warning. Nothing sets
+            this variable outside the tests. Returns the action, or $null.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$Version)
+
+    $value = [System.Environment]::GetEnvironmentVariable($script:DLTestHookVariable)
+    if (-not $value) { return $null }
+    if ($value -notmatch '^(\d+\.\d+\.\d+):(Fail|3010|1641)$')
+    {
+        Write-Warning ('{0}={1} is not <version>:Fail, <version>:3010 or <version>:1641; ignored.' -f $script:DLTestHookVariable, $value)
+        return $null
+    }
+    if ($Matches[1] -ne $Version) { return $null }
+    Write-Warning ('Test hook {0}={1} is set: this install of {2} will {3}.' -f $script:DLTestHookVariable, $value, $Version, $(if ($Matches[2] -eq 'Fail') { 'fail and roll back' } else { 'report restart code ' + $Matches[2] }))
+    return $Matches[2]
+}
+
+function Merge-DLRestartCode
+{
+    # 1641 (a restart was started) outranks 3010 (a restart is required), which outranks 0.
+    param ([int]$Current, [int]$Code)
+
+    if ($Current -eq 1641 -or $Code -eq 1641) { return 1641 }
+    if ($Current -eq 3010 -or $Code -eq 3010) { return 3010 }
+    return 0
+}
+
+function New-DLInstallState
+{
+    # What Install-DLProduct snapshots before it changes anything a rollback must put back
+    # (D46); the steps add to it as they go (payload journal, policy templates, setup copy).
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [string]$InstallPath, [Parameter(Mandatory)] [string]$DataPath, [string]$PreviousVersion)
+
+    $files = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($entry in 'DeadLoad', 'Diagnostic') { foreach ($row in @(Get-DLFileSnapshot -Path @(Get-DLStartMenuShortcutPath -Entry $entry))) { $files.Add($row) } }
+    return [pscustomobject]@{
+        InstallPath = $InstallPath
+        DataPath = $DataPath
+        PreviousVersion = $PreviousVersion
+        InstallFolderExisted = [System.IO.Directory]::Exists($InstallPath)
+        DataFolderExisted = [System.IO.Directory]::Exists($DataPath)
+        EventSourceExisted = [bool](Test-DLEventSource)
+        LocalValues = Get-DLRegistrySnapshot -Path $script:DLLocalKey -Name 'Version', 'InstallPath', 'ReportOnly'
+        SetupOptions = Get-DLRegistrySnapshot -Path $script:DLSetupOptionsKey
+        RunValue = Get-DLRegistrySnapshot -Path $script:DLRunKey -Name $script:DLRunValueName
+        UninstallEntry = Get-DLRegistrySnapshot -Path $script:DLUninstallKey
+        Files = $files
+        Payload = New-Object 'System.Collections.Generic.List[object]'
+        TasksChanged = $false
+        SetupCopyChanged = $false
+        SetupFolderExisted = $false
+        SetupBackup = $null
+    }
+}
+
+function Restore-DLInstall
+{
+    <#
+        .SYNOPSIS
+            Rolls a failed install, upgrade or repair back to the state New-DLInstallState saw
+            (D46): the previous version keeps working, and a first install leaves nothing.
+
+        .DESCRIPTION
+            In order: the Apps and features entry and the setup copy; on a first install the
+            tasks the new engine registered (removed by that engine before its files go); the
+            program folders (Restore-DLPayload); on an upgrade the tasks, registered again by
+            the restored engine; the Start menu shortcuts and local policy templates; the tray
+            Run value, the remembered options and the Version, InstallPath and ReportOnly local
+            values; and what a first install created: the event source, the data folder and
+            the install folder. Each part is tried on its own, so one failure does not stop the
+            rest; what could not be restored is named in one warning. Never throws: the caller
+            rethrows the error that caused the rollback.
+    #>
+    [CmdletBinding()]
+    param ([Parameter(Mandatory)] [psobject]$State)
+
+    $failed = New-Object 'System.Collections.Generic.List[string]'
+    $attempt = {
+        param ([string]$What, [scriptblock]$Action)
+        try { & $Action }
+        catch
+        {
+            $failed.Add($What)
+            Write-Warning ('Rollback: {0} not restored: {1}' -f $What, $_.Exception.Message)
+        }
+    }
+    $installPath = $State.InstallPath
+    $setupFolder = Join-Path $installPath 'setup'
+
+    & $attempt 'Apps and features entry' { Restore-DLRegistrySnapshot -Snapshot $State.UninstallEntry -Confirm:$false }
+    if ($State.SetupCopyChanged)
+    {
+        & $attempt 'setup copy' {
+            if ($State.SetupBackup)
+            {
+                [void](Install-DLSetupCopy -Source (Join-Path $State.SetupBackup $script:DLSetupExeName) -Destination $setupFolder -Confirm:$false)
+                [void](Remove-DLProductTree -Path $State.SetupBackup -Confirm:$false)
+            }
+            elseif (-not $State.SetupFolderExisted) { [void](Remove-DLSetupCopy -Path $setupFolder -Confirm:$false) }
+        }
+    }
+    if ($State.TasksChanged -and -not $State.PreviousVersion)
+    {
+        & $attempt 'scheduled tasks' { [void](Sync-DeadLoadSchedule -Remove -Confirm:$false) }
+    }
+    & $attempt 'program folders' { Restore-DLPayload -Journal $State.Payload -Confirm:$false }
+    if ($State.TasksChanged -and $State.PreviousVersion)
+    {
+        & $attempt 'scheduled tasks' {
+            Import-Module (Join-Path $installPath 'engine\DeadLoad\DeadLoad.psd1') -Force
+            [void](Sync-DeadLoadSchedule -Register -InstallPath $installPath -Confirm:$false)
+        }
+    }
+    if (-not $State.PreviousVersion) { Remove-Module -Name DeadLoad -Force -ErrorAction SilentlyContinue }
+    & $attempt 'Start menu shortcuts and policy templates' { Restore-DLFileSnapshot -Snapshot $State.Files.ToArray() -Confirm:$false }
+    & $attempt 'tray Run value' { Restore-DLRegistrySnapshot -Snapshot $State.RunValue -Confirm:$false }
+    & $attempt 'remembered install options' { Restore-DLRegistrySnapshot -Snapshot $State.SetupOptions -Confirm:$false }
+    & $attempt 'HKLM\SOFTWARE\DeadLoad values' { Restore-DLRegistrySnapshot -Snapshot $State.LocalValues -Confirm:$false }
+    if (-not $State.EventSourceExisted)
+    {
+        & $attempt 'event source' { if (Test-DLEventSource) { [void](Unregister-DLEventSource -Confirm:$false) } }
+    }
+    if (-not $State.DataFolderExisted)
+    {
+        & $attempt 'data folder' { [void](Remove-DLProductTree -Path $State.DataPath -Confirm:$false) }
+    }
+    if (-not $State.InstallFolderExisted -and [System.IO.Directory]::Exists($installPath))
+    {
+        # Empty by now; a folder that is not empty keeps what this install did not put there.
+        & $attempt 'install folder' { [System.IO.Directory]::Delete($installPath, $false) }
+    }
+
+    $was = 'DeadLoad is not installed, as before'
+    if ($State.PreviousVersion) { $was = 'DeadLoad {0} is installed as before' -f $State.PreviousVersion }
+    if ($failed.Count -gt 0) { Write-Warning ('Rolled back, except: {0}. {1} otherwise.' -f ($failed -join ', '), $was) }
+    else { Write-Host ('Rolled back: {0}.' -f $was) }
+}
+
 function Install-DLProduct
 {
     <#
         .SYNOPSIS
-            Installs or upgrades DeadLoad from a payload folder: the one install sequence of both
-            packages (chocolateyInstall.ps1 and the setup's Invoke-AppDeployToolkit.ps1).
+            Installs, upgrades or repairs DeadLoad from a payload folder: the one install
+            sequence of both packages (chocolateyInstall.ps1 and the setup's
+            Invoke-AppDeployToolkit.ps1).
 
         .DESCRIPTION
-            Every step is idempotent; an upgrade re-runs the same sequence:
+            Every step is idempotent; an upgrade or repair re-runs the same sequence:
               1. retire the legacy Get-FreeSpace product (MSI, folders, tasks, Chocolatey record)
                  first, so its tasks cannot run against a half-installed DeadLoad;
+              then resolve the options: this run's arguments, else the options the last
+              install remembered in HKLM\SOFTWARE\DeadLoad\Setup (D45, Resolve-DLInstallOptions);
               2. swap the payload folders (engine, tray, policy, tools) into InstallPath;
               3. data folder with the protected ACL (content kept);
               4. event source;
-              5. HKLM\SOFTWARE\DeadLoad Version, InstallPath and the ReportOnly option;
+              5. HKLM\SOFTWARE\DeadLoad Version, InstallPath and an explicit ReportOnly, and the
+                 remembered options;
               6. tray Run value (a running tray is never stopped: it keeps the old image until
                  the user signs in again) and the all-users Start menu shortcuts "DeadLoad"
                  and "DeadLoad diagnostic" (created, or repaired when their target, arguments
@@ -1465,16 +2065,21 @@ function Install-DLProduct
                  <InstallPath>\setup and writes the entry; without it an existing entry only
                  gets the new version (Set-DLUninstallEntry);
              10. the tray started for the user signed in at the console (-StartTray), never
-                 elevated (Start-DLTrayForUser), unless Options.NoTray.
+                 elevated (Start-DLTrayForUser), unless NoTray.
+            Steps 2 to 9 roll back when one of them fails (D46, Restore-DLInstall): the previous
+            version's files, tasks, registry values, Apps and features entry, setup copy and
+            shortcuts are put back (a first install removes what it added), and the error is
+            thrown again, so both packages exit non-zero. The legacy retirement is not undone.
             The last host line says how DeadLoad now runs (report-only or cleanup on its
             schedule, and whether Group Policy decides it), so an unattended install that ends
             in cleanup mode shows it.
             Progress lines go to the host (Write-Host): Chocolatey shows only host output, and
             the setup redirects the information stream into its log. Never touches the content
-            of DataPath or HKLM\SOFTWARE\Policies\DeadLoad.
+            of DataPath or HKLM\SOFTWARE\Policies\DeadLoad. Never restarts the computer.
 
         .PARAMETER Options
-            Get-DLPackageOptions output (NoTray, ReportOnly, InstallAdmxLocally, PurgeData).
+            Get-DLPackageOptions output (NoTray, ReportOnly, InstallAdmxLocally, PurgeData,
+            ResetOptions, Explicit).
 
         .PARAMETER StartTray
             None (default), Icon (start the tray if it is not running: silent installs and
@@ -1482,9 +2087,12 @@ function Install-DLProduct
             tray open it: interactive installs).
 
         .OUTPUTS
-            Version, InstallPath, TrayExe ($null when the tray is not installed), UninstallEntry
-            (Written, Updated, Absent), Shortcut, TrayStart (Start-DLTrayForUser's answer,
-            Skipped or Failed), Mode (the sentence fragment of the last line).
+            Version, PreviousVersion, InstallPath, TrayExe ($null when the tray is not
+            installed), UninstallEntry (Written, Updated, Absent), Shortcut, DiagnosticShortcut,
+            TrayStart (Start-DLTrayForUser's answer, Skipped or Failed), Mode (the sentence
+            fragment of the last line), Options (Resolve-DLInstallOptions output) and
+            RestartExitCode: 0, or 3010 / 1641 when a step reported that Windows needs a restart
+            (the packages pass it on as their exit code; nothing restarts the computer).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param
@@ -1505,7 +2113,9 @@ function Install-DLProduct
     }
     $version = [string](Get-DLManifestData -Path (Join-Path $Payload 'engine\DeadLoad\DeadLoad.psd1')).ModuleVersion
     if (-not $PSCmdlet.ShouldProcess($InstallPath, ('Install DeadLoad {0}' -f $version))) { return }
-    if ($Options.PurgeData) { Write-Host 'PurgeData applies to uninstall only; ignored.' }
+    if (Get-DLOptionValue -Options $Options -Name 'PurgeData' -Default $false) { Write-Host 'PurgeData applies to uninstall only; ignored.' }
+    $hook = Get-DLInstallTestHook -Version $version
+    $restartCode = 0
 
     # 1. Legacy Get-FreeSpace.
     foreach ($entry in @(Find-DLLegacyInstall))
@@ -1514,6 +2124,8 @@ function Install-DLProduct
         $msiLog = Join-Path $env:TEMP 'DeadLoad-legacy-msi-uninstall.log'
         $result = Uninstall-DLLegacyMsi -ProductCode $entry.ProductCode -LogPath $msiLog -Confirm:$false
         Write-Host ('Legacy MSI: {0} (log {1})' -f $result, $msiLog)
+        if ($result -eq 'RemovedRestartRequired') { $restartCode = Merge-DLRestartCode -Current $restartCode -Code 3010 }
+        elseif ($result -eq 'RemovedRestartInitiated') { $restartCode = Merge-DLRestartCode -Current $restartCode -Code 1641 }
         break
     }
     $legacyFolders = @(Join-Path $env:ProgramFiles 'Get-FreeSpace')
@@ -1536,96 +2148,160 @@ function Install-DLProduct
         Write-Host ('Legacy Chocolatey package {0} {1} (matched by {2}): {3}' -f $package.Id, $package.Version, $package.MatchedBy, $result)
     }
 
-    # 2. Program files.
-    foreach ($row in @(Install-DLPayload -Source $Payload -Destination $InstallPath -Confirm:$false))
+    # The options of this run: its arguments, else what the last install remembered (D45).
+    $engineManifest = Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1'
+    $previousVersion = $null
+    if ([System.IO.File]::Exists($engineManifest))
     {
-        Write-Host ('{0}: {1}' -f $row.Folder, $row.Mode)
+        try { $previousVersion = [string](Get-DLManifestData -Path $engineManifest).ModuleVersion }
+        catch { Write-Warning ('The installed engine manifest cannot be read: {0}' -f $_.Exception.Message) }
+    }
+    $recorded = Read-DLSetupOptions -Path $script:DLSetupOptionsKey
+    $inferred = $null
+    if ($null -eq $recorded -and $previousVersion) { $inferred = Get-DLInferredOptions }
+    $resolved = Resolve-DLInstallOptions -Options $Options -Recorded $recorded -Inferred $inferred
+    foreach ($name in $script:DLRememberedOptions)
+    {
+        $from = $resolved.Source[$name]
+        if ($from -eq 'Remembered') { Write-Host ('{0}: {1}, remembered from the last install.' -f $name, $resolved.$name) }
+        elseif ($from -eq 'Inferred') { Write-Host ('{0}: {1}, as the previous install was set up.' -f $name, $resolved.$name) }
     }
 
-    # 3 and 4. Data folder and event source.
-    Set-DLDataAcl -Path $DataPath -Confirm:$false
-    Write-Host ('Event source DeadLoad: {0}' -f (Register-DLEventSource -Confirm:$false))
-
-    # 5. Local registry values the engine and support read.
-    Set-DLLocalRegistry -Version $version -InstallPath $InstallPath -ReportOnly $Options.ReportOnly -Confirm:$false
-    if ($Options.ReportOnly -eq $true) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
-    elseif ($Options.ReportOnly -eq $false) { Write-Host 'Local ReportOnly value cleared in HKLM\SOFTWARE\DeadLoad (policy, if set, still applies).' }
-
-    # 6. Tray at sign-in and the Start menu shortcut.
+    # From here on a failed step rolls everything back to this snapshot (D46).
+    $state = New-DLInstallState -InstallPath $InstallPath -DataPath $DataPath -PreviousVersion $previousVersion
     $trayExe = Join-Path $InstallPath 'tray\DeadLoadTray.exe'
-    $trayInstalled = [System.IO.File]::Exists($trayExe)
-    if ($Options.NoTray)
+    try
     {
-        Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
-    }
-    elseif ($trayInstalled)
-    {
-        Set-DLTrayRunKey -ExePath $trayExe -Confirm:$false
-    }
-    else
-    {
-        Write-Warning ('{0} is not in this package; the tray is not started at sign-in.' -f $trayExe)
-    }
-    # The Start menu entry opens the window whatever /NoTray says: it is the user's own request.
-    $shortcut = 'Skipped'
-    if ($trayInstalled)
-    {
-        try { $shortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Confirm:$false }
-        catch
+        # 2. Program files; the previous copies are kept until the whole install succeeded.
+        foreach ($row in @(Install-DLPayload -Source $Payload -Destination $InstallPath -Journal $state.Payload -Confirm:$false))
         {
-            $shortcut = 'Failed'
-            Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+            Write-Host ('{0}: {1}' -f $row.Folder, $row.Mode)
         }
-        Write-Host ('Start menu shortcut {0}: {1}' -f (Get-DLStartMenuShortcutPath), $shortcut)
-    }
-    # The diagnostic entry needs no tray: it starts tools\DeadLoad-Diagnostic.exe (D41). A
-    # payload without that EXE (a build without the probe) must not leave an entry pointing
-    # at nothing.
-    $diagnosticPath = Get-DLStartMenuShortcutPath -Entry Diagnostic
-    if ([System.IO.File]::Exists((Get-DLStartMenuEntry -InstallPath $InstallPath -Entry Diagnostic).Target))
-    {
-        try { $diagnosticShortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Entry Diagnostic -Confirm:$false }
-        catch
+
+        # 3 and 4. Data folder and event source.
+        Set-DLDataAcl -Path $DataPath -Confirm:$false
+        Write-Host ('Event source DeadLoad: {0}' -f (Register-DLEventSource -Confirm:$false))
+
+        # 5. Local registry values the engine and support read, and the remembered options.
+        Set-DLLocalRegistry -Path $script:DLLocalKey -Version $version -InstallPath $InstallPath -ReportOnly $resolved.ReportOnly -Confirm:$false
+        if ($resolved.ReportOnly -eq $true) { Write-Host 'ReportOnly = 1 set in HKLM\SOFTWARE\DeadLoad.' }
+        elseif ($resolved.ReportOnly -eq $false) { Write-Host 'Local ReportOnly value cleared in HKLM\SOFTWARE\DeadLoad (policy, if set, still applies).' }
+        Write-DLSetupOptions -Path $script:DLSetupOptionsKey -Record $resolved.Record -Confirm:$false
+
+        # 6. Tray at sign-in and the Start menu shortcut.
+        $trayInstalled = [System.IO.File]::Exists($trayExe)
+        if ($resolved.NoTray)
         {
-            $diagnosticShortcut = 'Failed'
-            Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+            Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Path $script:DLRunKey -Name $script:DLRunValueName -Confirm:$false))
         }
-    }
-    else { $diagnosticShortcut = Remove-DLStartMenuShortcut -Entry Diagnostic -Confirm:$false }
-    Write-Host ('Start menu shortcut {0}: {1}' -f $diagnosticPath, $diagnosticShortcut)
+        elseif ($trayInstalled)
+        {
+            Set-DLTrayRunKey -Path $script:DLRunKey -Name $script:DLRunValueName -ExePath $trayExe -Confirm:$false
+        }
+        else
+        {
+            Write-Warning ('{0} is not in this package; the tray is not started at sign-in.' -f $trayExe)
+        }
+        # The Start menu entry opens the window whatever NoTray says: it is the user's own request.
+        $shortcut = 'Skipped'
+        if ($trayInstalled)
+        {
+            try { $shortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Confirm:$false }
+            catch
+            {
+                $shortcut = 'Failed'
+                Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+            }
+            Write-Host ('Start menu shortcut {0}: {1}' -f (Get-DLStartMenuShortcutPath), $shortcut)
+        }
+        # The diagnostic entry needs no tray: it starts tools\DeadLoad-Diagnostic.exe (D41). A
+        # payload without that EXE (a build without the probe) must not leave an entry pointing
+        # at nothing.
+        $diagnosticPath = Get-DLStartMenuShortcutPath -Entry Diagnostic
+        if ([System.IO.File]::Exists((Get-DLStartMenuEntry -InstallPath $InstallPath -Entry Diagnostic).Target))
+        {
+            try { $diagnosticShortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Entry Diagnostic -Confirm:$false }
+            catch
+            {
+                $diagnosticShortcut = 'Failed'
+                Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+            }
+        }
+        else { $diagnosticShortcut = Remove-DLStartMenuShortcut -Entry Diagnostic -Confirm:$false }
+        Write-Host ('Start menu shortcut {0}: {1}' -f $diagnosticPath, $diagnosticShortcut)
 
-    # 7. Optional local policy templates (domains normally use the central store).
-    if ($Options.InstallAdmxLocally)
-    {
-        $templates = @(Install-DLAdmx -Source (Join-Path $InstallPath 'policy') -Confirm:$false)
-        foreach ($file in $templates) { Write-Host ('Policy template: {0}' -f $file) }
-        # The uninstall removes only the copies whose hash was recorded or matches the package (D44).
-        Add-DLAdmxRecord -File $templates -Confirm:$false
-    }
+        # 7. Optional local policy templates (domains normally use the central store).
+        if ($resolved.InstallAdmxLocally)
+        {
+            $policy = Join-Path $InstallPath 'policy'
+            $targets = @(foreach ($admx in (New-Object System.IO.DirectoryInfo $policy).GetFiles('*.admx')) { Join-Path $script:DLPolicyDefinitions $admx.Name })
+            foreach ($language in (New-Object System.IO.DirectoryInfo $policy).GetDirectories())
+            {
+                if (Test-DLReparsePoint -Item $language) { continue }
+                foreach ($adml in $language.GetFiles('*.adml')) { $targets += Join-Path (Join-Path $script:DLPolicyDefinitions $language.Name) $adml.Name }
+            }
+            foreach ($row in @(Get-DLFileSnapshot -Path $targets)) { $state.Files.Add($row) }
+            $templates = @(Install-DLAdmx -Source $policy -Destination $script:DLPolicyDefinitions -Confirm:$false)
+            foreach ($file in $templates) { Write-Host ('Policy template: {0}' -f $file) }
+            # The uninstall removes only the copies whose hash was recorded or matches the package (D44).
+            Add-DLAdmxRecord -File $templates -Confirm:$false
+        }
 
-    # 8. Scheduled tasks, created or replaced by the installed engine itself.
-    Import-Module (Join-Path $InstallPath 'engine\DeadLoad\DeadLoad.psd1') -Force
-    foreach ($row in @(Sync-DeadLoadSchedule -Register -InstallPath $InstallPath -Confirm:$false))
-    {
-        Write-Host ('Task {0}: {1}' -f $row.Name, $row.Action)
-    }
+        # 8. Scheduled tasks, created or replaced by the installed engine itself.
+        $state.TasksChanged = $true
+        Import-Module $engineManifest -Force
+        foreach ($row in @(Sync-DeadLoadSchedule -Register -InstallPath $InstallPath -Confirm:$false))
+        {
+            Write-Host ('Task {0}: {1}' -f $row.Name, $row.Action)
+        }
 
-    # 9. Apps and features.
-    if ($SetupExe)
-    {
-        $copy = Install-DLSetupCopy -Source $SetupExe -Destination (Join-Path $InstallPath 'setup') -Confirm:$false
-        Write-Host ('Setup copy {0}: {1}' -f $copy.Path, $copy.Mode)
-        $entry = Set-DLUninstallEntry -Version $version -InstallPath $InstallPath -SetupExe $copy.Path -Confirm:$false
+        # 9. Apps and features.
+        if ($SetupExe)
+        {
+            $setupFolder = Join-Path $InstallPath 'setup'
+            $setupCopy = Join-Path $setupFolder $script:DLSetupExeName
+            $state.SetupFolderExisted = [System.IO.Directory]::Exists($setupFolder)
+            if ($state.SetupFolderExisted) { Remove-DLStaleUpgradeItems -Destination $InstallPath -Folder 'setup' }
+            # A different previous copy is kept beside it until the install succeeded: the
+            # restored Apps and features entry runs it.
+            if ([System.IO.File]::Exists($setupCopy) -and (Get-FileHash -LiteralPath $SetupExe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $setupCopy -Algorithm SHA256).Hash)
+            {
+                $backup = Join-Path $InstallPath ('setup.old-{0}' -f [guid]::NewGuid().ToString('N'))
+                [void][System.IO.Directory]::CreateDirectory($backup)
+                [System.IO.File]::Copy($setupCopy, (Join-Path $backup $script:DLSetupExeName), $false)
+                $state.SetupBackup = $backup
+            }
+            $state.SetupCopyChanged = $true
+            $copy = Install-DLSetupCopy -Source $SetupExe -Destination $setupFolder -Confirm:$false
+            Write-Host ('Setup copy {0}: {1}' -f $copy.Path, $copy.Mode)
+            $entry = Set-DLUninstallEntry -Path $script:DLUninstallKey -Version $version -InstallPath $InstallPath -SetupExe $copy.Path -Confirm:$false
+        }
+        else
+        {
+            $entry = Set-DLUninstallEntry -Path $script:DLUninstallKey -Version $version -InstallPath $InstallPath -Confirm:$false
+        }
+        if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
+
+        if ($hook -eq 'Fail') { throw ('Test hook {0}: forced failure after every install step.' -f $script:DLTestHookVariable) }
     }
-    else
+    catch
     {
-        $entry = Set-DLUninstallEntry -Version $version -InstallPath $InstallPath -Confirm:$false
+        $failure = $_
+        Write-Warning ('Installing DeadLoad {0} failed: {1} Rolling back.' -f $version, $failure.Exception.Message)
+        Restore-DLInstall -State $state
+        throw $failure
     }
-    if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
+    Complete-DLPayload -Journal $state.Payload
+    if ($state.SetupBackup)
+    {
+        try { [void](Remove-DLProductTree -Path $state.SetupBackup -Confirm:$false) }
+        catch { Write-Warning ('Previous setup copy kept at {0}: {1}' -f $state.SetupBackup, $_.Exception.Message) }
+    }
+    if ($hook -eq '3010' -or $hook -eq '1641') { $restartCode = Merge-DLRestartCode -Current $restartCode -Code ([int]$hook) }
 
     # 10. The tray for the signed-in user. Not fatal: the Run value starts it at the next sign-in.
     $trayStart = 'Skipped'
-    if ($StartTray -ne 'None' -and $trayInstalled -and -not $Options.NoTray)
+    if ($StartTray -ne 'None' -and $trayInstalled -and -not $resolved.NoTray)
     {
         try
         {
@@ -1645,13 +2321,17 @@ function Install-DLProduct
         }
     }
 
+    if ($restartCode -ne 0) { Write-Host ('Windows reports that a restart is needed to finish (exit code {0}). DeadLoad does not restart the computer; restart it when convenient.' -f $restartCode) }
     $mode = 'is installed'
     try { $mode = Get-DLEffectiveModeText -InstallPath $InstallPath }
     catch { Write-Warning ('The effective mode could not be read: {0}' -f $_.Exception.Message) }
     Write-Host ('DeadLoad {0} installed in {1} and {2}.' -f $version, $InstallPath, $mode)
     $installedTray = $null
     if ($trayInstalled) { $installedTray = $trayExe }
-    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry; Shortcut = $shortcut; DiagnosticShortcut = $diagnosticShortcut; TrayStart = $trayStart; Mode = $mode }
+    return [pscustomobject]@{
+        Version = $version; PreviousVersion = $previousVersion; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry
+        Shortcut = $shortcut; DiagnosticShortcut = $diagnosticShortcut; TrayStart = $trayStart; Mode = $mode; Options = $resolved; RestartExitCode = $restartCode
+    }
 }
 
 function Add-DLAdmxRecord
@@ -2408,6 +3088,7 @@ function Uninstall-DLProduct
     # 6. Apps and features and the local registry values.
     $entry = Remove-DLUninstallEntry -Confirm:$false
     if ($entry -ne 'Absent') { Write-Host ('Apps and features entry: {0}' -f $entry) }
+    Write-Host ('Remembered install options: {0}' -f (Remove-DLSetupOptions -Confirm:$false))
     Write-Host ('HKLM\SOFTWARE\DeadLoad: {0}' -f (Remove-DLLocalRegistry -Purge:$Options.PurgeData -Confirm:$false))
 
     # 7. Data.
@@ -2451,4 +3132,5 @@ Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-D
     Remove-DLLegacyChocolateyPackage, Set-DLUninstallEntry, Remove-DLUninstallEntry, Install-DLSetupCopy,
     Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct,
     Add-DLAdmxRecord, Remove-DLAdmx, Send-DLTrayExitRequest, Stop-DLTray, Remove-DLInstallTree, Remove-DLUserDataFolder,
-    Remove-DLUserRegistry, Remove-DLUserData
+    Remove-DLUserRegistry, Remove-DLUserData,
+    Read-DLSetupOptions, Write-DLSetupOptions, Remove-DLSetupOptions, Resolve-DLInstallOptions, Restore-DLPayload, Complete-DLPayload

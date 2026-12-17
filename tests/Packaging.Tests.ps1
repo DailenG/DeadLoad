@@ -79,7 +79,7 @@ Describe 'Chocolatey nuspec' {
     }
 
     It 'names every package parameter the scripts accept' {
-        foreach ($name in 'NoTray', 'ReportOnly', 'InstallAdmxLocally', 'PurgeData') { [string]$script:Metadata.description | Should -Match ('/' + $name) }
+        foreach ($name in 'NoTray', 'ReportOnly', 'InstallAdmxLocally', 'ResetOptions', 'PurgeData') { [string]$script:Metadata.description | Should -Match ('/' + $name) }
     }
 }
 
@@ -360,6 +360,7 @@ Describe 'Legacy Get-FreeSpace retirement' {
         @{ Code = 0; Expected = 'Removed' }
         @{ Code = 1605; Expected = 'NotInstalled' }
         @{ Code = 3010; Expected = 'RemovedRestartRequired' }
+        @{ Code = 1641; Expected = 'RemovedRestartInitiated' }
     ) {
         # The mock body runs in the module's scope, so the exit code is baked into it.
         Mock -ModuleName DeadLoad.Install Invoke-DLMsiExec ([scriptblock]::Create('return {0}' -f $Code))
@@ -544,6 +545,7 @@ Describe 'Package and build scripts, static checks' {
             Get-ChildItem -LiteralPath (Join-Path $repo 'packaging') -Recurse -File | ForEach-Object { @{ Path = $_.FullName; Name = $_.Name } }
             $buildFiles
             @{ Path = (Join-Path $repo 'docs\OPERATIONS.md'); Name = 'OPERATIONS.md' }
+            @{ Path = (Join-Path $repo 'docs\admin\DEPLOYMENT.md'); Name = 'DEPLOYMENT.md' }
         )
     }
 

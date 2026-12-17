@@ -27,37 +27,25 @@ setup EXE path, and `Diagnostic`, the diagnostic EXE path.
 
 ## 2. Install
 
+Silent install, upgrade, repair and uninstall commands, every switch, the exit codes, the
+detection rule, and the settings for Intune, RMM tools, Chocolatey, winget and Group Policy are in
+[admin/DEPLOYMENT.md](admin/DEPLOYMENT.md). This section says what an install does.
+
 Two packages run the same install steps (`packaging\shared\DeadLoad.Install.psm1`):
 
 - **Setup EXE** (`DeadLoad-<version>-Setup.exe`, from the Releases page). Double-clicked: Windows
   asks for administrator rights, then the setup closes the DeadLoad tray if it runs (60-second
-  countdown), asks how DeadLoad should start ("Report only (recommended)" or "Clean up on
-  schedule"; a closed or timed-out dialog means report-only), installs, starts the tray again and
-  says which mode is set. Run from a shell, a script, an RMM agent or as SYSTEM it is silent and
-  returns an exit code (section 3):
-
-  ```powershell
-  .\DeadLoad-0.2.0-Setup.exe -ReportOnly 1
-  ```
-
-  It also adds DeadLoad to Apps and features and keeps a copy of itself in
-  `%ProgramFiles%\DeadLoad\setup` for uninstall and repair. Log:
+  countdown), asks on a first install how DeadLoad should start ("Report only (recommended)" or
+  "Clean up on schedule"; a closed or timed-out dialog means report-only), installs, starts the
+  tray again and says which mode is set. Run from a shell, a script, an RMM agent or as SYSTEM it
+  is silent and returns an exit code. It also adds DeadLoad to Apps and features and keeps a copy
+  of itself in `%ProgramFiles%\DeadLoad\setup` for uninstall and repair. Log:
   `%SystemRoot%\Logs\Software\DeadLoad_<version>_PSAppDeployToolkit_<Install|Repair|Uninstall>.log`.
-- **Chocolatey package**:
-
-  ```powershell
-  choco install deadload --source <folder or feed> -y [--params "'/NoTray /ReportOnly'"]
-  ```
-
-  Chocolatey keeps its own record, so this path adds no Apps and features entry (it updates an
-  existing one). The setup EXE over a Chocolatey install upgrades it in place; any uninstall, either
-  way, removes the entry.
+- **Chocolatey package**: Chocolatey keeps its own record, so this path adds no Apps and features
+  entry (it updates an existing one). The setup EXE over a Chocolatey install upgrades it in place;
+  any uninstall, either way, removes the entry.
 - **winget** (from 0.3.0, once the release's manifest is accepted into the community repository;
-  ARCHITECTURE D42): `winget install DeadLoad.DeadLoad` runs the same setup EXE with
-  `-DeployMode NonInteractive` (progress, no questions; `--silent` uses `-DeployMode Silent`,
-  `--interactive` the setup's own dialogs). winget asks for administrator rights; the setup's exit
-  codes (section 3) are mapped to winget's messages. `winget upgrade` and `winget repair` run the
-  newer setup and `-DeploymentType Repair`.
+  ARCHITECTURE D42) runs the same setup EXE.
 
 Both run elevated under Windows PowerShell 5.1 (64-bit; a 32-bit host is refused because it would
 write the wrong registry view and Program Files). In order, every step idempotent:
@@ -88,7 +76,9 @@ write the wrong registry view and Program Files). In order, every step idempoten
    content is never touched.
 4. Event source `DeadLoad` in the Application log is registered if missing.
 5. `HKLM\SOFTWARE\DeadLoad`: `Version` and `InstallPath` (REG_SZ); `ReportOnly` = 1 (REG_DWORD)
-   with `/ReportOnly`, removed with `/ReportOnly:0`.
+   with `/ReportOnly`, removed with `/ReportOnly:0`. `HKLM\SOFTWARE\DeadLoad\Setup`: the
+   remembered options (`NoTray`, `InstallAdmxLocally` and a chosen `ReportOnly`; DEPLOYMENT.md,
+   "Remembered options").
 6. Tray: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` value `DeadLoadTray` = the quoted
    exe path, unless `/NoTray` (which removes the value). A running tray is never stopped.
 7. `/InstallAdmxLocally`: `DeadLoad.admx` and `en-US\DeadLoad.adml` into
@@ -97,7 +87,9 @@ write the wrong registry view and Program Files). In order, every step idempoten
 8. Tasks: the installed module's `Sync-DeadLoadSchedule -Register -InstallPath <dir>` creates or
    replaces `\DeadLoad\Maintenance`, `PressureCheck` and `OnDemand` (all SYSTEM).
 
-No step restarts the machine or interrupts a signed-in user.
+No step restarts the machine or interrupts a signed-in user. When steps 2 to 8 or the Apps and
+features entry fail, the install rolls back: the previous version, or nothing on a first install,
+stays as it was (DEPLOYMENT.md, "Rollback").
 
 Afterwards the tray starts for the signed-in user, without administrator rights: double-clicking
 the setup also opens the DeadLoad window; RMM, Intune, script and Chocolatey installs start the
@@ -110,46 +102,21 @@ Group Policy decides it.
 
 ## 3. Parameters and exit codes
 
-| Setup EXE | Chocolatey | Install / upgrade | Uninstall |
-|---|---|---|---|
-| `-NoTray` | `/NoTray` | Do not start the tray at sign-in; removes an existing Run value. | - |
-| `-ReportOnly 1` / `-ReportOnly 0` | `/ReportOnly` / `/ReportOnly:0` | 1 sets local `ReportOnly` = 1: the scheduled runs scan, plan and report, and delete nothing (a user's own "Clean my temp files" and reviewed Clean still work; see section 11). 0 (Chocolatey also `/ReportOnly:false`) removes the local value, so runs act again unless policy sets report-only. Without the parameter an existing value is left as it is; an interactive setup install asks instead. | - |
-| `-InstallAdmxLocally` | `/InstallAdmxLocally` | Copies the templates into the local PolicyDefinitions folder. | - |
-| `-PurgeData` | `/PurgeData` | Ignored (a message says so). | Also removes `%ProgramData%\DeadLoad`, the whole `HKLM\SOFTWARE\DeadLoad` key, every user's `%LOCALAPPDATA%\DeadLoad` and the tray's per-user values of the users signed in (section 5). |
-
-The setup EXE also takes `-DeploymentType Install|Uninstall|Repair` (default Install; Repair
-reinstalls the same version and never asks the report-only question) and
-`-DeployMode Auto|Interactive|NonInteractive|Silent`. Without `-DeployMode` it is silent when run
-as SYSTEM, with redirected input or output, or from an existing console, and interactive when
-double-clicked. PSAppDeployToolkit's `-SuppressRebootPassThru`, `-TerminalServerMode` and
-`-DisableLogging` pass through.
-
-| Setup exit code | Meaning |
-|---|---|
-| 0 | Success |
-| 3010 | Success; a restart is required |
-| 1602 | The user deferred or cancelled |
-| 1618 | A dialog timed out |
-| 60001 | Deployment failed (see the log) |
-| 60008 | The toolkit or the package failed to load |
-| 87 | Unknown or invalid argument (checked before anything is extracted) |
-| 69001 | The setup could not create its protected folder or extract its package |
-
-Chocolatey: an unknown parameter is a warning, not a failure; a parameter with an unreadable value
-(`/ReportOnly:maybe`) fails the run. Parameters are not remembered between runs: pass them again on
-every upgrade (or use `choco feature enable -n useRememberedArgumentsForUpgrades`).
+Every setup argument and Chocolatey parameter, which of them are remembered for upgrades, and every
+exit code of the setup EXE and the Chocolatey package:
+[admin/DEPLOYMENT.md](admin/DEPLOYMENT.md#switches) ("Switches", "Remembered options" and "Exit
+codes").
 
 ## 4. Upgrade
 
-Run the newer setup EXE (interactively or silently, as in section 2), or:
-
-```powershell
-choco upgrade deadload --source <folder or feed> -y [--params "'/NoTray'"]
-```
+Run the newer setup EXE (interactively or silently) or `choco upgrade deadload`; commands in
+[admin/DEPLOYMENT.md](admin/DEPLOYMENT.md#commands).
 
 The same install steps run again: the payload is swapped in, the ACL and registry values
 re-applied and the tasks replaced from the effective schedule. Reports, logs and local settings
-(report-only included, unless `-ReportOnly` is passed) are kept. A silent upgrade never stops a
+(report-only included, unless `-ReportOnly` is passed) are kept, and the `-NoTray` and
+`-InstallAdmxLocally` the computer was installed with still apply unless given again. A failed
+upgrade rolls back and leaves the previous version working. A silent upgrade never stops a
 running tray; an interactive one closes it and starts it again with the window. The Start menu
 entries are repaired, and the weekly Maintenance run also puts them back if they were removed or
 changed (its log says `Start menu shortcut: DeadLoad <state>; DeadLoad diagnostic <state>`).

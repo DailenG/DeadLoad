@@ -60,8 +60,8 @@ Describe 'Setup wrapper: deploy mode' {
 Describe 'Setup wrapper: arguments' {
 
     It 'passes every argument on in the deployment script''s spelling' {
-        $list = ConvertTo-DLSetupArgumentList -DeploymentType 'uninstall' -DeployMode 'silent' -ReportOnly '0' -NoTray $true -InstallAdmxLocally $true -PurgeData $true -SuppressRebootPassThru $false -TerminalServerMode $false -DisableLogging $false
-        $list -join ' ' | Should -BeExactly '-DeploymentType Uninstall -DeployMode Silent -ReportOnly 0 -NoTray -InstallAdmxLocally -PurgeData'
+        $list = ConvertTo-DLSetupArgumentList -DeploymentType 'uninstall' -DeployMode 'silent' -ReportOnly '0' -NoTray $true -InstallAdmxLocally $true -PurgeData $true -ResetOptions $true -SuppressRebootPassThru $false -TerminalServerMode $false -DisableLogging $false
+        $list -join ' ' | Should -BeExactly '-DeploymentType Uninstall -DeployMode Silent -ReportOnly 0 -NoTray -InstallAdmxLocally -PurgeData -ResetOptions'
     }
 
     It 'passes nothing for nothing given' {

@@ -17,7 +17,8 @@ rights. At run time it:
   3. extracts the package there, runs Invoke-AppDeployToolkit.ps1 with Windows PowerShell
      (-NonInteractive -File; Invoke-AppDeployToolkit.exe would end console runs with a blocking
      "Press any key" prompt) and DEADLOAD_SETUP_EXE set to its own path;
-  4. deletes the folder and returns the toolkit's exit code.
+  4. deletes the folder and returns the toolkit's exit code unchanged, 3010 and 1641 included (a
+     relaunched copy returns its child's code the same way).
 
 Deploy mode when -DeployMode is not given: Silent when running as SYSTEM, with redirected input or
 output (RMM agents) or in a console shared with a shell; Interactive, with the console hidden,
@@ -31,24 +32,30 @@ Auto, Interactive, NonInteractive or Silent.
 
 .PARAMETER ReportOnly
 1 sets the local ReportOnly value (plan and report, delete nothing); 0 removes it. Absent: an
-interactive install asks, anything else leaves the local value alone.
+interactive first install asks, anything else leaves the local value alone.
 
 .PARAMETER NoTray
 Do not start the tray now or at sign-in. Without it, an install or repair starts the tray for the
-signed-in user (never elevated; a double-click also opens the DeadLoad window).
+signed-in user (never elevated; a double-click also opens the DeadLoad window). Remembered: a later
+install, upgrade or repair without it keeps it (HKLM\SOFTWARE\DeadLoad\Setup).
 
 .PARAMETER InstallAdmxLocally
-Copy the policy templates into %SystemRoot%\PolicyDefinitions.
+Copy the policy templates into %SystemRoot%\PolicyDefinitions. Remembered like -NoTray.
+
+.PARAMETER ResetOptions
+Forget the remembered -NoTray and -InstallAdmxLocally (and -ReportOnly choice): only the arguments
+of this run apply, and are remembered.
 
 .PARAMETER PurgeData
 Uninstall only: also remove reports, logs, local settings and each user's DeadLoad folder and
 tray preferences.
 
 .NOTES
-Exit codes: 0 success; 3010 success, restart required; 1602 the user deferred or cancelled; 1618
-a dialog timed out; 60001 the deployment failed; 60008 the toolkit or the package failed to load;
-87 an argument was not understood; 69001 the setup could not extract or start its package.
-Logs: %SystemRoot%\Logs\Software.
+Exit codes: 0 success; 3010 success, restart required; 1641 success, a step's installer started a
+restart (DeadLoad never does); 1602 the user deferred or cancelled; 1618 a dialog timed out; 60001
+the deployment failed and was rolled back; 60008 the toolkit or the package failed to load; 87 an
+argument was not understood; 69001 the setup could not extract or start its package.
+Logs: %SystemRoot%\Logs\Software. Every code, with what to do: docs/admin/DEPLOYMENT.md.
 #>
 param
 (
@@ -58,6 +65,7 @@ param
     [switch]$NoTray,
     [switch]$InstallAdmxLocally,
     [switch]$PurgeData,
+    [switch]$ResetOptions,
     [switch]$SuppressRebootPassThru,
     [switch]$TerminalServerMode,
     [switch]$DisableLogging
@@ -77,6 +85,7 @@ function ConvertTo-DLSetupArgumentList
         [bool]$NoTray,
         [bool]$InstallAdmxLocally,
         [bool]$PurgeData,
+        [bool]$ResetOptions,
         [bool]$SuppressRebootPassThru,
         [bool]$TerminalServerMode,
         [bool]$DisableLogging
@@ -97,7 +106,7 @@ function ConvertTo-DLSetupArgumentList
         $list.Add($value)
     }
     $switches = [ordered]@{
-        NoTray = $NoTray; InstallAdmxLocally = $InstallAdmxLocally; PurgeData = $PurgeData
+        NoTray = $NoTray; InstallAdmxLocally = $InstallAdmxLocally; PurgeData = $PurgeData; ResetOptions = $ResetOptions
         SuppressRebootPassThru = $SuppressRebootPassThru; TerminalServerMode = $TerminalServerMode; DisableLogging = $DisableLogging
     }
     foreach ($name in $switches.Keys) { if ($switches[$name]) { $list.Add('-' + $name) } }
@@ -233,7 +242,7 @@ function Invoke-DLSetupMain
 
     if ($Unbound.Count -gt 0)
     {
-        Write-Host ('Unknown argument: {0}. Accepted: -DeploymentType Install|Uninstall|Repair, -DeployMode Auto|Interactive|NonInteractive|Silent, -ReportOnly 1|0, -NoTray, -InstallAdmxLocally, -PurgeData.' -f ($Unbound -join ' '))
+        Write-Host ('Unknown argument: {0}. Accepted: -DeploymentType Install|Uninstall|Repair, -DeployMode Auto|Interactive|NonInteractive|Silent, -ReportOnly 1|0, -NoTray, -InstallAdmxLocally, -ResetOptions, -PurgeData.' -f ($Unbound -join ' '))
         return 87
     }
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -327,7 +336,7 @@ function Invoke-DLSetupMain
 
 $setupArguments = @{
     DeploymentType = $DeploymentType; DeployMode = $DeployMode; ReportOnly = $ReportOnly
-    NoTray = [bool]$NoTray; InstallAdmxLocally = [bool]$InstallAdmxLocally; PurgeData = [bool]$PurgeData
+    NoTray = [bool]$NoTray; InstallAdmxLocally = [bool]$InstallAdmxLocally; PurgeData = [bool]$PurgeData; ResetOptions = [bool]$ResetOptions
     SuppressRebootPassThru = [bool]$SuppressRebootPassThru; TerminalServerMode = [bool]$TerminalServerMode; DisableLogging = [bool]$DisableLogging
 }
 $exitCode = 69001

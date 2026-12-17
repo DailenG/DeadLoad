@@ -88,6 +88,7 @@ $sha256 = $sha256.ToUpperInvariant()
 # indexed by an integer returns the entry at that position, not the entry with that key.
 $returnCodes = [ordered]@{
     '3010'  = 'rebootRequiredToFinish'
+    '1641'  = 'rebootInitiated'
     '1602'  = 'cancelledByUser'
     '1618'  = 'packageInUse'
     '60001' = 'contactSupport'

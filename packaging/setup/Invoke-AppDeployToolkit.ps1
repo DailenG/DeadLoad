@@ -25,13 +25,19 @@ runs report-only or cleans up on its schedule, and whether Group Policy decides 
 Interactive runs (and only those):
   - Install and Repair close a running DeadLoadTray through the close-programs dialog (60 second
     countdown) before files are replaced.
-  - Install without -ReportOnly asks how DeadLoad should start; report-only is the recommended
-    choice and the one taken when the question times out (D29: interactive installs choose
-    report-only during 0.x).
+  - A first install without -ReportOnly asks how DeadLoad should start; report-only is the
+    recommended choice and the one taken when the question times out (D29: interactive installs
+    choose report-only during 0.x). An upgrade does not ask: the local value is the setting the
+    DeadLoad window changes, and an upgrade keeps it (D45).
 Silent installs never stop the tray (a running tray keeps the old image until the user signs in
 again, as with Chocolatey) and, without -ReportOnly, leave the local ReportOnly value as it is.
 Every uninstall, silent or not, asks each running tray (every session) to exit by itself, and
 an interactive one says when files in use are deleted at the next restart (D43).
+
+Install and Repair remember -NoTray and -InstallAdmxLocally (and an explicit -ReportOnly) under
+HKLM\SOFTWARE\DeadLoad\Setup, the record the Chocolatey package uses too; a later install,
+upgrade or repair without them applies the remembered NoTray and InstallAdmxLocally (D45). A
+failed install or upgrade rolls back to the previous version (D46) and exits 60001.
 
 .PARAMETER DeploymentType
 Install (default), Uninstall or Repair (installs the same payload again, without the question).
@@ -41,14 +47,20 @@ Auto, Interactive, NonInteractive or Silent (PSADT's deploy modes).
 
 .PARAMETER ReportOnly
 1 sets HKLM\SOFTWARE\DeadLoad ReportOnly = 1 (plan and report, delete nothing); 0 removes that local
-value (runs act again unless policy says otherwise). Absent: an interactive install asks, any other
-run leaves an administrator's local value alone.
+value (runs act again unless policy says otherwise). Absent: an interactive first install asks, any
+other run leaves the local value alone, whatever was remembered (D45).
 
 .PARAMETER NoTray
 Do not start the tray at sign-in (removes the Run value on upgrade) and do not start it now.
+Remembered: later runs without it keep it until -ResetOptions.
 
 .PARAMETER InstallAdmxLocally
-Copy the ADMX and ADML into %SystemRoot%\PolicyDefinitions.
+Copy the ADMX and ADML into %SystemRoot%\PolicyDefinitions. Remembered: later runs refresh the
+templates until -ResetOptions.
+
+.PARAMETER ResetOptions
+Install and Repair: forget the remembered options; only the arguments of this run apply, and are
+remembered.
 
 .PARAMETER PurgeData
 Uninstall only: also remove %ProgramData%\DeadLoad, every local setting, each user's
@@ -64,9 +76,10 @@ PSADT: changes to user install mode and back for Remote Desktop Session Hosts.
 PSADT: disables logging to file.
 
 .NOTES
-Exit codes: 0 success; 3010 success, restart required; 1602 the user deferred or cancelled; 1618
-a dialog timed out; 60001 the deployment failed (see the log); 60008 the toolkit or the package
-failed to load. Logs: %SystemRoot%\Logs\Software. Runs under Windows PowerShell 5.1.
+Exit codes: 0 success; 3010 success, restart required; 1641 success, a step's installer started a
+restart (DeadLoad never does); 1602 the user deferred or cancelled; 1618 a dialog timed out; 60001
+the deployment failed, rolled back (see the log); 60008 the toolkit or the package failed to load.
+Logs: %SystemRoot%\Logs\Software. Runs under Windows PowerShell 5.1.
 
 .LINK
 https://github.com/DailenG/DeadLoad
@@ -96,6 +109,9 @@ param
 
     [Parameter(Mandatory = $false)]
     [System.Management.Automation.SwitchParameter]$PurgeData,
+
+    [Parameter(Mandatory = $false)]
+    [System.Management.Automation.SwitchParameter]$ResetOptions,
 
     [Parameter(Mandatory = $false)]
     [System.Management.Automation.SwitchParameter]$SuppressRebootPassThru,
@@ -156,9 +172,14 @@ function Get-DLSetupOptions
 {
     # The setup's arguments as the shared module's options (Get-DLPackageOptions), so ReportOnly
     # keeps the Chocolatey semantics: 1 sets, 0 removes, absent leaves the local value alone.
+    # Only switches given are passed: an absent one must leave a remembered option in force.
     param ([System.String]$ReportOnlyChoice)
 
-    $parameters = @{ NoTray = [System.Boolean]$NoTray; InstallAdmxLocally = [System.Boolean]$InstallAdmxLocally; PurgeData = [System.Boolean]$PurgeData }
+    $parameters = @{}
+    foreach ($name in 'NoTray', 'InstallAdmxLocally', 'PurgeData', 'ResetOptions')
+    {
+        if ((Get-Variable -Name $name -ValueOnly).IsPresent) { $parameters[$name] = $true }
+    }
     if ($ReportOnlyChoice) { $parameters.ReportOnly = $ReportOnlyChoice }
     return (Get-DLPackageOptions -Parameters $parameters)
 }
@@ -216,7 +237,10 @@ function Install-DLSetupProduct
 
     $adtSession.InstallPhase = "Pre-$($adtSession.DeploymentType)"
     $choice = $ReportOnly
-    if ($Ask -and -not $choice -and (Test-DLInteractive)) { $choice = Read-DLReportOnlyChoice }
+    # Only a first install asks: over an installed DeadLoad the local value is the setting the
+    # DeadLoad window and Set-DeadLoadSetting change, and an upgrade keeps it (D45).
+    $installed = Test-Path -LiteralPath (Join-Path $installPath 'engine\DeadLoad\DeadLoad.psd1') -PathType Leaf
+    if ($Ask -and -not $choice -and -not $installed -and (Test-DLInteractive)) { $choice = Read-DLReportOnlyChoice }
     $options = Get-DLSetupOptions -ReportOnlyChoice $choice
     Close-DLTray
     Show-ADTInstallationProgress -StatusMessage "Installing DeadLoad $productVersion..."
@@ -237,9 +261,19 @@ function Install-DLSetupProduct
     $result = Invoke-DLLogged -Step { Install-DLProduct -Payload $adtSession.DirFiles -Options $options -InstallPath $installPath -SetupExe $setupExe -StartTray $startTray -Confirm:$false }
 
     $adtSession.InstallPhase = "Post-$($adtSession.DeploymentType)"
+    # A step that reported 3010 or 1641 (Windows Installer, removing the legacy product) makes
+    # it the setup's exit code; AppRebootExitCodes lists both, so the toolkit returns it as a
+    # success that needs a restart. Nothing here or in the toolkit restarts the computer.
+    $restart = [System.Int32]$result.RestartExitCode
+    if ($restart -ne 0)
+    {
+        $adtSession.SetExitCode($restart)
+        Write-ADTLogEntry -Message "A step reported that Windows needs a restart; exit code $restart. No restart is started." -Severity 2
+    }
     # The last line of the log and of the console says how DeadLoad now runs, so an unattended
     # install that ends in cleanup mode is visible; an interactive run shows the same sentence.
     $message = "DeadLoad $productVersion is installed and $($result.Mode)."
+    if ($restart -ne 0) { $message += ' Restart the computer when convenient to finish.' }
     Write-ADTLogEntry -Message $message
     if (Test-DLInteractive)
     {
@@ -311,7 +345,7 @@ try
     Import-Module -FullyQualifiedName @{ ModuleName = "$PSScriptRoot\PSAppDeployToolkit\PSAppDeployToolkit.psd1"; Guid = '8c3c366b-8606-4576-9f2d-4051144f7ca2'; ModuleVersion = '4.1.8' } -Force
 
     # DeadLoad's own parameters are not Open-ADTSession parameters.
-    $iadtParams = Get-ADTBoundParametersAndDefaultValues -Invocation $MyInvocation -Exclude ReportOnly, NoTray, InstallAdmxLocally, PurgeData
+    $iadtParams = Get-ADTBoundParametersAndDefaultValues -Invocation $MyInvocation -Exclude ReportOnly, NoTray, InstallAdmxLocally, PurgeData, ResetOptions
     $adtSession = Remove-ADTHashtableNullOrEmptyValues -Hashtable $adtSession
     $adtSession = Open-ADTSession @adtSession @iadtParams -PassThru
 }

@@ -101,7 +101,9 @@ From 0.3.0 the Start menu also has "DeadLoad diagnostic", which creates a diagno
 support without administrator rights ([Send feedback](#send-feedback)). The installer's last line
 says whether DeadLoad is in report-only mode or cleans up on its schedule.
 
-For RMM tools, Intune (Win32 app) or scripts, run it silently; it returns an exit code:
+For RMM tools, Intune (Win32 app) or scripts, run it silently; it returns an exit code (commands,
+switches, exit codes, the detection rule and Intune settings:
+[docs/admin/DEPLOYMENT.md](docs/admin/DEPLOYMENT.md)):
 
 ```powershell
 .\DeadLoad-0.2.0-Setup.exe -ReportOnly 1
@@ -130,8 +132,9 @@ pack) and network access on the first build (it downloads the pinned PSAppDeploy
 ps2exe for the setup EXE); without signing configured it is an unsigned development build and
 says so. DeadLoad is tested on Windows 11 with Windows PowerShell 5.1 and .NET Framework 4.8;
 Windows 10 21H2 or later is meant to work, and verifying it is planned. Setup arguments, exit
-codes, package parameters, upgrade, uninstall and monitoring:
-[docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
+codes, package parameters and detection for managed deployment:
+[docs/admin/DEPLOYMENT.md](docs/admin/DEPLOYMENT.md); what the install does, upgrade, uninstall and
+monitoring: [docs/OPERATIONS.md](docs/OPERATIONS.md). Releases and versioning:
 [docs/RELEASING.md](docs/RELEASING.md).
 
 Report-only applies to the scheduled cleanup: in report-only mode you can still clean your own
@@ -212,6 +215,8 @@ Read in this order:
    or still candidates.
 5. [docs/PLAN.md](docs/PLAN.md): the build phases and their acceptance tests.
 6. [docs/OPERATIONS.md](docs/OPERATIONS.md): install, upgrade, uninstall, monitoring.
+   [docs/admin/DEPLOYMENT.md](docs/admin/DEPLOYMENT.md): deploying with Intune, an RMM tool,
+   scripts, Chocolatey or winget.
 7. [docs/RECOMMENDED-POLICY.md](docs/RECOMMENDED-POLICY.md): the recommended configuration.
 8. [docs/RELEASING.md](docs/RELEASING.md): versioning and the release checklist.
 
