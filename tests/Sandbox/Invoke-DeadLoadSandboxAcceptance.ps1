@@ -494,20 +494,46 @@ Invoke-Step -Step 'StandardUser' -Body {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member 'dltest'
     $script:userCredential = New-Object Management.Automation.PSCredential ('{0}\dltest' -f $env:COMPUTERNAME), $secure
 
-    $since = Get-Date
-    $out = Join-Path $publicDir 'standard-user.json'
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -OutFile "{1}"' -f $script:userScript, $out
-    Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir -Wait -WindowStyle Hidden
-    if (-not (Test-Path -LiteralPath $out)) { throw 'The standard-user script wrote no results.' }
-    # Assign first: on Windows PowerShell 5.1 ConvertFrom-Json emits a JSON array as ONE object,
-    # so @(... | ConvertFrom-Json) is a one-element array holding every row.
-    $rows = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
-    foreach ($row in $rows) { Add-Check -Step 'StandardUser' -Check $row.Check -Pass ([bool]$row.Pass) -Actual $row.Actual }
-    Copy-Item -LiteralPath (Join-Path $publicDir 'tray-self-test.txt') -Destination $OutputPath -ErrorAction SilentlyContinue
+    # D39: the standard user's own temp cleanup runs while the machine is in report-only mode;
+    # the setting is put back once the step ends (later steps expect the install's mode).
+    $localKey = 'HKLM:\SOFTWARE\DeadLoad'
+    $trayPolicyKey = 'HKLM:\SOFTWARE\Policies\DeadLoad\Tray'
+    $previousReportOnly = (Get-ItemProperty -LiteralPath $localKey -ErrorAction SilentlyContinue).ReportOnly
+    New-ItemProperty -LiteralPath $localKey -Name 'ReportOnly' -Value 1 -PropertyType DWord -Force | Out-Null
+    try
+    {
+        $since = Get-Date
+        $out = Join-Path $publicDir 'standard-user.json'
+        $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -OutFile "{1}"' -f $script:userScript, $out
+        Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir -Wait -WindowStyle Hidden
+        if (-not (Test-Path -LiteralPath $out)) { throw 'The standard-user script wrote no results.' }
+        # Assign first: on Windows PowerShell 5.1 ConvertFrom-Json emits a JSON array as ONE object,
+        # so @(... | ConvertFrom-Json) is a one-element array holding every row.
+        $rows = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+        foreach ($row in $rows) { Add-Check -Step 'StandardUser' -Check $row.Check -Pass ([bool]$row.Pass) -Actual $row.Actual }
+        Copy-Item -LiteralPath (Join-Path $publicDir 'tray-self-test.txt') -Destination $OutputPath -ErrorAction SilentlyContinue
 
-    $info = Wait-OnDemand -Since $since
-    $last = Get-LastRun
-    Add-Check -Step 'StandardUser' -Check 'the run the standard user started completed as SYSTEM' -Pass ($info.LastTaskResult -eq 0 -and $last.RunId -ne $script:firstRunId -and $last.Result -eq 'Success') -Actual ('LastTaskResult {0}; RunId {1}; Result {2}' -f $info.LastTaskResult, $last.RunId, $last.Result)
+        $info = Wait-OnDemand -Since $since
+        $last = Get-LastRun
+        Add-Check -Step 'StandardUser' -Check 'the run the standard user started completed as SYSTEM' -Pass ($info.LastTaskResult -eq 0 -and $last.RunId -ne $script:firstRunId -and $last.Result -eq 'Success') -Actual ('LastTaskResult {0}; RunId {1}; Result {2}' -f $info.LastTaskResult, $last.RunId, $last.Result)
+        Add-Check -Step 'StandardUser' -Check 'that SYSTEM run was report-only and deleted nothing (machine ReportOnly = 1)' -Pass ($last.ReportOnly -eq $true -and [int64]$last.Totals.DeletedCount -eq 0 -and [int64]$last.Totals.FreedBytes -eq 0) -Actual ('ReportOnly {0}; DeletedCount {1}; FreedBytes {2}' -f $last.ReportOnly, $last.Totals.DeletedCount, $last.Totals.FreedBytes)
+
+        # AllowCleanTemp = 0 by policy still turns the user's own cleanup off (FR-18).
+        New-Item -Path $trayPolicyKey -Force | Out-Null
+        New-ItemProperty -LiteralPath $trayPolicyKey -Name 'AllowCleanTemp' -Value 0 -PropertyType DWord -Force | Out-Null
+        $offOut = Join-Path $publicDir 'standard-user-cleantemp-off.json'
+        $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -OutFile "{1}" -Phase CleanTempOff' -f $script:userScript, $offOut
+        Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir -Wait -WindowStyle Hidden
+        if (-not (Test-Path -LiteralPath $offOut)) { throw 'The standard-user script wrote no results for the AllowCleanTemp phase.' }
+        $rows = Get-Content -LiteralPath $offOut -Raw | ConvertFrom-Json
+        foreach ($row in $rows) { Add-Check -Step 'StandardUser' -Check $row.Check -Pass ([bool]$row.Pass) -Actual $row.Actual }
+    }
+    finally
+    {
+        Remove-ItemProperty -LiteralPath $trayPolicyKey -Name 'AllowCleanTemp' -ErrorAction SilentlyContinue
+        if ($null -eq $previousReportOnly) { Remove-ItemProperty -LiteralPath $localKey -Name 'ReportOnly' -ErrorAction SilentlyContinue }
+        else { New-ItemProperty -LiteralPath $localKey -Name 'ReportOnly' -Value $previousReportOnly -PropertyType DWord -Force | Out-Null }
+    }
 }
 
 Invoke-Step -Step 'AllSigned' -Body {

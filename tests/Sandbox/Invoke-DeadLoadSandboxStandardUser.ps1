@@ -16,7 +16,12 @@ param
 (
     [Parameter(Mandatory)] [string]$OutFile,
     [string]$InstallPath = (Join-Path $env:ProgramFiles 'DeadLoad'),
-    [string]$DiagnosticFolder
+    [string]$DiagnosticFolder,
+
+    # Main: every standard-user check (the caller has set the machine's local ReportOnly = 1).
+    # CleanTempOff: only "Clean my temp files" while policy sets Tray AllowCleanTemp = 0.
+    # Ignored with -DiagnosticFolder, which runs only the diagnostic checks.
+    [ValidateSet('Main', 'CleanTempOff')] [string]$Phase = 'Main'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -124,6 +129,24 @@ if ($DiagnosticFolder)
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $userAction = Join-Path $InstallPath 'engine\Invoke-DeadLoadUserAction.ps1'
 
+if ($Phase -eq 'CleanTempOff')
+{
+    Invoke-Safely -Check 'tray CleanTemp turned off by policy' -Body {
+        $path = Join-Path $env:TEMP 'dlseed-user-policy-old.tmp'
+        [IO.File]::WriteAllBytes($path, (New-Object byte[] 4096))
+        $stamp = (Get-Date).AddDays(-30)
+        [IO.File]::SetCreationTime($path, $stamp); [IO.File]::SetLastWriteTime($path, $stamp); [IO.File]::SetLastAccessTime($path, $stamp)
+        $stdout = & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $userAction -Action CleanTemp
+        $exit = $LASTEXITCODE
+        $result = ($stdout | Select-Object -Last 1) | ConvertFrom-Json
+        $kept = Test-Path -LiteralPath $path
+        Add-Check -Check 'AllowCleanTemp = 0 by policy still turns off the user''s own temp cleanup under machine report-only (Disabled, file kept, source named)' -Pass ($exit -eq 0 -and $result.Result -eq 'Disabled' -and $kept -and $result.Message -match 'Group Policy' -and $result.Message -notmatch 'your administrator') -Actual ('exit {0}; {1}; file kept {2}' -f $exit, ($stdout -join ' '), $kept)
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+    $checks | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $OutFile -Encoding UTF8
+    return
+}
+
 Invoke-Safely -Check 'tray CleanTemp' -Body {
     $old = @()
     for ($i = 1; $i -le 3; $i++)
@@ -143,12 +166,19 @@ Invoke-Safely -Check 'tray CleanTemp' -Body {
     $exit = $LASTEXITCODE
     $result = ($stdout | Select-Object -Last 1) | ConvertFrom-Json
     $remaining = @($old | Where-Object { Test-Path -LiteralPath $_ }).Count
+    $machineReportOnly = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\DeadLoad' -ErrorAction SilentlyContinue).ReportOnly
     Add-Check -Check 'CleanTemp result Success' -Pass ($exit -eq 0 -and $result.Result -eq 'Success') -Actual ('exit {0}; {1}' -f $exit, ($stdout -join ' '))
     Add-Check -Check 'CleanTemp removed the 30-day files, kept the 2-hour file' -Pass ($remaining -eq 0 -and (Test-Path -LiteralPath $young)) -Actual ('old left {0}, young kept {1}' -f $remaining, (Test-Path -LiteralPath $young))
+    Add-Check -Check 'the user''s own temp cleanup works while the machine is in report-only mode (local ReportOnly = 1, D39)' -Pass ($machineReportOnly -eq 1 -and $remaining -eq 0 -and $result.Result -eq 'Success') -Actual ('machine ReportOnly {0}; old left {1}; {2}' -f $machineReportOnly, $remaining, $result.Message)
     $userReport = @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Filter 'last-user-action.json' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
     $where = 'none found under LocalAppData'
     if ($userReport.Count -gt 0) { $where = $userReport[0].FullName }
     Add-Check -Check 'user run reported to its own file' -Pass ($userReport.Count -gt 0) -Actual $where
+    if ($userReport.Count -gt 0)
+    {
+        $summary = Get-Content -LiteralPath $userReport[0].FullName -Raw | ConvertFrom-Json
+        Add-Check -Check 'the user''s own run is not report-only and deleted the seeded files' -Pass ($summary.ReportOnly -eq $false -and [int64]$summary.Totals.FreedBytes -ge 12288) -Actual ('ReportOnly {0}; FreedBytes {1}' -f $summary.ReportOnly, $summary.Totals.FreedBytes)
+    }
 }
 
 Invoke-Safely -Check 'tray CollectLogs' -Body {
