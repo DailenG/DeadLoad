@@ -1228,11 +1228,22 @@ Invoke-Step -Step 'SetupFailedFirstInstall' -Body {
 }
 
 Invoke-Step -Step 'SetupRemembered' -Body {
+    # As an uninstall that met a file in use leaves it: a delete at the next restart, in place
+    # under the install folder. The install cancels it and keeps every other queued operation.
+    $sessionManager = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+    # A missing value reads as $null; empty strings (the delete targets) must stay.
+    $pendingBefore = @((Get-Item -LiteralPath $sessionManager).GetValue('PendingFileRenameOperations') | Where-Object { $null -ne $_ })
+    $queued = '\??\{0}' -f (Join-Path $installDir 'engine\Start-DeadLoad.ps1')
+    New-ItemProperty -LiteralPath $sessionManager -Name 'PendingFileRenameOperations' -Value ([string[]]($pendingBefore + @($queued, ''))) -PropertyType MultiString -Force | Out-Null
     $result = Invoke-Setup -Name 'remembered-install' -FilePath $setupInstall -Arguments @('-NoTray', '-InstallAdmxLocally')
     Add-Check -Step 'SetupRemembered' -Check ('setup {0} -NoTray -InstallAdmxLocally exits 0' -f $InstallVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
+    $pendingAfter = @((Get-Item -LiteralPath $sessionManager).GetValue('PendingFileRenameOperations') | Where-Object { $null -ne $_ })
+    Add-Check -Step 'SetupRemembered' -Check 'the delete queued under the install folder is cancelled, every other queued operation kept' -Pass (($pendingAfter -join '|') -eq ($pendingBefore -join '|')) -Actual ('before {0} entries, after {1}; {2}' -f $pendingBefore.Count, $pendingAfter.Count, (($result.Output -split "`r?`n" | Where-Object { $_ -match 'next restart' }) -join ''))
     $record = Get-KeyText -Path $setupRecordKey
     Add-Check -Step 'SetupRemembered' -Check 'remembered: InstallAdmxLocally=1, NoTray=1, no ReportOnly (not chosen)' -Pass ($record -eq 'InstallAdmxLocally=1;NoTray=1') -Actual $record
-    $tray = @(Wait-Tray -TimeoutSeconds 10)
+    # Wait-Tray hands back its list as one object, which @() would wrap: count the processes.
+    Start-Sleep -Seconds 10
+    $tray = @(Get-TrayProcess)
     Add-Check -Step 'SetupRemembered' -Check '-NoTray: no tray started' -Pass ($tray.Count -eq 0) -Actual (Format-Tray $tray)
     Test-Detection -Step 'SetupRemembered' -Version $InstallVersion -Expected $true
     Test-Detection -Step 'SetupRemembered' -Version $UpgradeVersion -Expected $false
@@ -1267,7 +1278,9 @@ Invoke-Step -Step 'SetupRememberedUpgrade' -Body {
     Add-Check -Step 'SetupRememberedUpgrade' -Check ('setup {0} without arguments exits 0' -f $UpgradeVersion) -Pass ($result.Exit -eq 0) -Actual ('exit {0}' -f $result.Exit)
     $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
     Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered NoTray: tray Run value still absent' -Pass ($null -eq $run) -Actual ([string]$run)
-    $tray = @(Wait-Tray -TimeoutSeconds 10)
+    # Wait-Tray hands back its list as one object, which @() would wrap: count the processes.
+    Start-Sleep -Seconds 10
+    $tray = @(Get-TrayProcess)
     Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered NoTray: no tray started' -Pass ($tray.Count -eq 0) -Actual (Format-Tray $tray)
     Add-Check -Step 'SetupRememberedUpgrade' -Check 'remembered InstallAdmxLocally: the removed local DeadLoad.admx is back' -Pass (Test-Path -LiteralPath $admx) -Actual $admx
     Add-Check -Step 'SetupRememberedUpgrade' -Check 'log names the remembered options' -Pass ($result.Output -match 'NoTray: True, remembered' -and $result.Output -match 'InstallAdmxLocally: True, remembered') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'remembered' }) -join ' | ')
