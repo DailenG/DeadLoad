@@ -13,8 +13,10 @@
         uninstall -PurgeData, and a Chocolatey install upgraded by the setup and then removed by
         Chocolatey. Along the way: the tray each install starts for the signed-in user (never
         elevated; a window only after an interactive run), the tray's --open hand-off, and the
-        Start menu shortcut each install, repair and Maintenance run puts back. Every check is
-        one row in results.json; summary.txt counts them; DONE marks the end.
+        Start menu shortcuts ("DeadLoad" and "DeadLoad diagnostic") each install, repair and
+        Maintenance run puts back, and the diagnostic EXE (D41) run by a standard user from a
+        browser download, from an unsigned strict build (it must refuse) and from the Start menu.
+        Every check is one row in results.json; summary.txt counts them; DONE marks the end.
 
         It changes the machine it runs on in every way a real install does, plus a local test
         account and machine execution policy: it refuses to run anywhere but Windows Sandbox.
@@ -171,6 +173,8 @@ public static class DLSandboxToken
 
 $trayExe = Join-Path $installDir 'tray\DeadLoadTray.exe'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad.lnk'
+$diagnosticShortcutPath = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad diagnostic.lnk'
+$diagnosticExe = Join-Path $installDir 'tools\DeadLoad-Diagnostic.exe'
 
 function Get-TrayProcess
 {
@@ -253,9 +257,10 @@ function Test-TrayStarted
 
 function Read-Shortcut
 {
-    if (-not (Test-Path -LiteralPath $shortcutPath)) { return $null }
+    param ([string]$Path = $shortcutPath)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
     $shell = New-Object -ComObject 'WScript.Shell'
-    $link = $shell.CreateShortcut($shortcutPath)
+    $link = $shell.CreateShortcut($Path)
     return [pscustomobject]@{ TargetPath = $link.TargetPath; Arguments = $link.Arguments; IconLocation = $link.IconLocation; WorkingDirectory = $link.WorkingDirectory; Description = $link.Description }
 }
 
@@ -270,11 +275,23 @@ function Test-Shortcut
     Add-Check -Step $Step -Check $Check -Pass ($ok -and $leftovers -eq 0) -Actual ('{0}; temporary files {1}' -f $actual, $leftovers)
 }
 
+function Test-DiagnosticShortcut
+{
+    # D41: "DeadLoad diagnostic" starts the installed diagnostic EXE (asInvoker) with no arguments.
+    param ([string]$Step, [string]$Check = 'Start menu shortcut "DeadLoad diagnostic": tools\DeadLoad-Diagnostic.exe, its icon, tools folder')
+    $link = Read-Shortcut -Path $diagnosticShortcutPath
+    $ok = $null -ne $link -and $link.TargetPath -eq $diagnosticExe -and $link.Arguments -eq '' -and $link.IconLocation -eq ('{0},0' -f $diagnosticExe) -and $link.WorkingDirectory -eq (Join-Path $installDir 'tools') -and (Test-Path -LiteralPath $diagnosticExe)
+    $actual = 'absent'
+    if ($link) { $actual = 'target {0} (exists {1}); arguments "{2}"; icon {3}; folder {4}' -f $link.TargetPath, (Test-Path -LiteralPath $diagnosticExe), $link.Arguments, $link.IconLocation, $link.WorkingDirectory }
+    Add-Check -Step $Step -Check $Check -Pass $ok -Actual $actual
+}
+
 function Set-WrongShortcut
 {
     # A shortcut a user or another tool changed: other arguments and icon.
+    param ([string]$Path = $shortcutPath)
     $shell = New-Object -ComObject 'WScript.Shell'
-    $link = $shell.CreateShortcut($shortcutPath)
+    $link = $shell.CreateShortcut($Path)
     $link.TargetPath = $trayExe
     $link.Arguments = ''
     $link.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',3'
@@ -422,6 +439,7 @@ Invoke-Step -Step 'Install' -Body {
     Add-Check -Step 'Install' -Check ('choco install {0} exit 0, no restart' -f $InstallVersion) -Pass ($result.Exit -eq 0 -and $result.Output -notmatch '(?i)reboot is required|restart required') -Actual ('exit {0}' -f $result.Exit)
     Test-InstalledState -Step 'Install' -Version $InstallVersion
     Test-Shortcut -Step 'Install' -Check 'Chocolatey install creates the Start menu shortcut (tray exe --open, its icon)'
+    Test-DiagnosticShortcut -Step 'Install' -Check 'Chocolatey install creates the "DeadLoad diagnostic" Start menu entry'
     Test-TrayStarted -Step 'Install'
     $modeLine = @($result.Output -split "`r?`n" | Where-Object { $_ -match 'installed in .+ and ' }) -join ''
     Add-Check -Step 'Install' -Check 'last line states the mode (no /ReportOnly: cleans up on its schedule, the default)' -Pass ($modeLine -match 'cleans up on its schedule \(the default') -Actual $modeLine
@@ -540,6 +558,26 @@ Invoke-Step -Step 'Upgrade' -Body {
     $run = Invoke-OnDemand -Step 'Upgrade'
     Add-Check -Step 'Upgrade' -Check ('OnDemand after upgrade reports version {0}' -f $UpgradeVersion) -Pass ($run.Info.LastTaskResult -eq 0 -and $run.Last.Version -eq $UpgradeVersion) -Actual ('LastTaskResult {0}; Version {1}; Result {2}' -f $run.Info.LastTaskResult, $run.Last.Version, $run.Last.Result)
     foreach ($process in $after) { Stop-Process -Id $process.Id -Force }
+}
+
+Invoke-Step -Step 'StandardUserDiagnostic' -Body {
+    # D41, after the upgrade: the upgrade build's diagnostic EXE is installed and is the one in
+    # the run folder (with -NoSign a development build, beside a strict copy that must refuse).
+    $folder = Join-Path $publicDir 'diagnostic'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    foreach ($name in 'DeadLoad-Diagnostic.exe', 'DeadLoad-Diagnostic-strict.exe')
+    {
+        $source = Join-Path $InputPath $name
+        if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination $folder -Force }
+    }
+    Copy-Item -LiteralPath (Join-Path $InputPath 'Invoke-DeadLoadSandboxStandardUser.ps1') -Destination $script:userScript -Force
+    $out = Join-Path $publicDir 'standard-user-diagnostic.json'
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -OutFile "{1}" -DiagnosticFolder "{2}"' -f $script:userScript, $out, $folder
+    Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -Credential $script:userCredential -LoadUserProfile -WorkingDirectory $publicDir -Wait -WindowStyle Hidden
+    if (-not (Test-Path -LiteralPath $out)) { throw 'The standard-user diagnostic script wrote no results.' }
+    $rows = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+    foreach ($row in $rows) { Add-Check -Step 'StandardUserDiagnostic' -Check $row.Check -Pass ([bool]$row.Pass) -Actual $row.Actual }
+    Copy-Item -Path (Join-Path $publicDir 'diagnostic-*.txt') -Destination $OutputPath -ErrorAction SilentlyContinue
 }
 
 Invoke-Step -Step 'Parameters' -Body {
@@ -670,6 +708,7 @@ Invoke-Step -Step 'Uninstall' -Body {
     $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
     Add-Check -Step 'Uninstall' -Check 'Run value absent' -Pass ($null -eq $run) -Actual ([string]$run)
     Add-Check -Step 'Uninstall' -Check 'Start menu shortcut removed' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
+    Add-Check -Step 'Uninstall' -Check '"DeadLoad diagnostic" Start menu entry removed' -Pass (-not (Test-Path -LiteralPath $diagnosticShortcutPath)) -Actual $diagnosticShortcutPath
     $source = [Diagnostics.EventLog]::SourceExists('DeadLoad')
     Add-Check -Step 'Uninstall' -Check 'event source removed' -Pass (-not $source) -Actual $source
     Add-Check -Step 'Uninstall' -Check 'Program Files\DeadLoad removed' -Pass (-not (Test-Path -LiteralPath $installDir)) -Actual ''
@@ -754,6 +793,7 @@ Invoke-Step -Step 'SetupInstall' -Body {
     Add-Check -Step 'SetupInstall' -Check 'a shell run chooses -DeployMode Silent' -Pass ($result.Output -match '-DeployMode Silent') -Actual (($result.Output -split "`r?`n" | Where-Object { $_ -match 'Running Invoke-AppDeployToolkit' }) -join '')
     Test-InstalledState -Step 'SetupInstall' -Version $InstallVersion
     Test-Shortcut -Step 'SetupInstall'
+    Test-DiagnosticShortcut -Step 'SetupInstall'
     Test-TrayStarted -Step 'SetupInstall'
     $expected = 'DeadLoad {0} is installed and runs in report-only mode: it measures and reports, and deletes nothing (set on this computer' -f $InstallVersion
     $log = @(Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'Logs\Software') -File -Filter 'DeadLoad*Install*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1)
@@ -792,12 +832,13 @@ Invoke-Step -Step 'SetupUpgrade' -Body {
     foreach ($process in $after) { Stop-Process -Id $process.Id -Force }
 
     # Repair from the installed copy: it must relaunch from a temporary copy, since it cannot
-    # replace itself, and leave the identical copy in place. It puts back a deleted shortcut.
-    Remove-Item -LiteralPath $shortcutPath -Force
+    # replace itself, and leave the identical copy in place. It puts back deleted shortcuts.
+    Remove-Item -LiteralPath $shortcutPath, $diagnosticShortcutPath -Force
     $repair = Invoke-Setup -Name 'repair' -FilePath $setupCopy -Arguments @('-DeploymentType', 'Repair')
     Add-Check -Step 'SetupUpgrade' -Check 'Repair from the installed copy exits 0 through a temporary copy' -Pass ($repair.Exit -eq 0 -and $repair.Output -match 'temporary copy') -Actual ('exit {0}' -f $repair.Exit)
     Test-SetupEntry -Step 'SetupUpgrade' -Version $UpgradeVersion -Exe $setupUpgrade
     Test-Shortcut -Step 'SetupUpgrade' -Check 'silent repair recreates the deleted Start menu shortcut'
+    Test-DiagnosticShortcut -Step 'SetupUpgrade' -Check 'silent repair recreates the deleted "DeadLoad diagnostic" Start menu entry'
     Test-TrayStarted -Step 'SetupUpgrade'
     Stop-Tray
     $left = Get-ExtractionFolders
@@ -805,18 +846,22 @@ Invoke-Step -Step 'SetupUpgrade' -Body {
 }
 
 Invoke-Step -Step 'Maintenance' -Body {
-    # D38: the SYSTEM Maintenance run (report-only here) puts back a changed or deleted shortcut.
+    # D38: the SYSTEM Maintenance run (report-only here) puts back changed or deleted shortcuts,
+    # both entries.
     Set-WrongShortcut
+    Set-WrongShortcut -Path $diagnosticShortcutPath
     $run = Invoke-Maintenance
     Add-Check -Step 'Maintenance' -Check 'Maintenance task result 0' -Pass ($run.Info.LastTaskResult -eq 0) -Actual ('LastTaskResult {0}' -f $run.Info.LastTaskResult)
     Test-Shortcut -Step 'Maintenance' -Check 'Maintenance repairs a shortcut with other arguments and icon'
-    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Repaired' -Pass ($run.Line -match 'Start menu shortcut: Repaired') -Actual $run.Line
-    Remove-Item -LiteralPath $shortcutPath -Force
+    Test-DiagnosticShortcut -Step 'Maintenance' -Check 'Maintenance repairs a "DeadLoad diagnostic" entry with another target and icon'
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: DeadLoad Repaired; DeadLoad diagnostic Repaired' -Pass ($run.Line -match 'Start menu shortcut: DeadLoad Repaired; DeadLoad diagnostic Repaired') -Actual $run.Line
+    Remove-Item -LiteralPath $shortcutPath, $diagnosticShortcutPath -Force
     $run = Invoke-Maintenance
     Test-Shortcut -Step 'Maintenance' -Check 'Maintenance recreates a deleted shortcut'
-    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Created' -Pass ($run.Line -match 'Start menu shortcut: Created') -Actual $run.Line
+    Test-DiagnosticShortcut -Step 'Maintenance' -Check 'Maintenance recreates a deleted "DeadLoad diagnostic" entry'
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: DeadLoad Created; DeadLoad diagnostic Created' -Pass ($run.Line -match 'Start menu shortcut: DeadLoad Created; DeadLoad diagnostic Created') -Actual $run.Line
     $run = Invoke-Maintenance
-    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: Current (left alone)' -Pass ($run.Line -match 'Start menu shortcut: Current') -Actual $run.Line
+    Add-Check -Step 'Maintenance' -Check 'run log: Start menu shortcut: DeadLoad Current; DeadLoad diagnostic Current (left alone)' -Pass ($run.Line -match 'Start menu shortcut: DeadLoad Current; DeadLoad diagnostic Current') -Actual $run.Line
 }
 
 Invoke-Step -Step 'SetupInteractive' -Body {
@@ -867,6 +912,7 @@ Invoke-Step -Step 'SetupQuietUninstall' -Body {
     $run = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).DeadLoadTray
     Add-Check -Step 'SetupQuietUninstall' -Check 'Run value absent' -Pass ($null -eq $run) -Actual ([string]$run)
     Add-Check -Step 'SetupQuietUninstall' -Check 'Start menu shortcut removed' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
+    Add-Check -Step 'SetupQuietUninstall' -Check '"DeadLoad diagnostic" Start menu entry removed' -Pass (-not (Test-Path -LiteralPath $diagnosticShortcutPath)) -Actual $diagnosticShortcutPath
     $source = [Diagnostics.EventLog]::SourceExists('DeadLoad')
     Add-Check -Step 'SetupQuietUninstall' -Check 'event source removed' -Pass (-not $source) -Actual $source
     Add-Check -Step 'SetupQuietUninstall' -Check 'ProgramData\DeadLoad kept' -Pass (Test-Path -LiteralPath (Join-Path $dataDir 'last-run.json')) -Actual ''
@@ -898,6 +944,7 @@ Invoke-Step -Step 'Coexist' -Body {
     Add-Check -Step 'Coexist' -Check ('choco install {0} exit 0' -f $InstallVersion) -Pass ($chocoInstall.Exit -eq 0) -Actual ('exit {0}' -f $chocoInstall.Exit)
     Add-Check -Step 'Coexist' -Check 'Chocolatey writes no Apps and features entry' -Pass (-not (Test-Path -LiteralPath $uninstallKey)) -Actual ''
     Test-Shortcut -Step 'Coexist' -Check 'Chocolatey install creates the Start menu shortcut'
+    Test-DiagnosticShortcut -Step 'Coexist' -Check 'Chocolatey install creates the "DeadLoad diagnostic" Start menu entry'
     $setup = Invoke-Setup -Name 'coexist-setup' -FilePath $setupUpgrade
     Add-Check -Step 'Coexist' -Check ('setup {0} over the Chocolatey install exits 0' -f $UpgradeVersion) -Pass ($setup.Exit -eq 0) -Actual ('exit {0}' -f $setup.Exit)
     Test-InstalledState -Step 'Coexist' -Version $UpgradeVersion
@@ -907,6 +954,7 @@ Invoke-Step -Step 'Coexist' -Body {
     Add-Check -Step 'Coexist' -Check 'choco uninstall exit 0' -Pass ($remove.Exit -eq 0) -Actual ('exit {0}' -f $remove.Exit)
     Add-Check -Step 'Coexist' -Check 'choco uninstall also removes the setup''s entry and copy' -Pass (-not (Test-Path -LiteralPath $uninstallKey) -and -not (Test-Path -LiteralPath $installDir)) -Actual ''
     Add-Check -Step 'Coexist' -Check 'choco uninstall removes the Start menu shortcut' -Pass (-not (Test-Path -LiteralPath $shortcutPath)) -Actual $shortcutPath
+    Add-Check -Step 'Coexist' -Check 'choco uninstall removes the "DeadLoad diagnostic" Start menu entry' -Pass (-not (Test-Path -LiteralPath $diagnosticShortcutPath)) -Actual $diagnosticShortcutPath
 }
 
 $psadtLogs = Join-Path $OutputPath 'psadt-logs'

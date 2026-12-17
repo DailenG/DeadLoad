@@ -8,7 +8,10 @@
         the setup EXE) from a temporary copy of the working tree, so uncommitted changes are
         tested exactly as the install packages were built (the repository is not modified;
         tracked and untracked files are copied, ignored ones are not). It copies both packages,
-        both setup EXEs, the local Chocolatey package and the in-sandbox scripts to
+        both setup EXEs, the upgrade build's diagnostic EXE (DeadLoad-Diagnostic.exe; with
+        -NoSign built with -AllowUnsignedDiagnostic, so it runs unsigned, plus
+        DeadLoad-Diagnostic-strict.exe, the same probe compiled without that switch, which must
+        refuse to run), the local Chocolatey package and the in-sandbox scripts to
         out\sandbox\<stamp>\in, writes a .wsb that maps it read-only and maps
         out\sandbox\<stamp>\out writable, and opens the sandbox. Inside,
         Invoke-DeadLoadSandboxAcceptance.ps1 runs at logon and writes results.json, summary.txt
@@ -22,7 +25,9 @@
         The setup EXE to install first. Default: out\DeadLoad-<ModuleVersion>-Setup.exe.
 
     .PARAMETER NoSign
-        Build the upgrade unsigned (the AllSigned and signature checks then fail).
+        Build the upgrade unsigned (the AllSigned and signature checks then fail). The upgrade's
+        diagnostic EXE is then a development build (-AllowUnsignedDiagnostic), and a strict copy
+        proves that an unsigned diagnostic refuses to run.
 
     .PARAMETER NoLaunch
         Prepare the run folder and .wsb only.
@@ -125,11 +130,22 @@ try
     }
     if (-not $env:DEADLOAD_BUILD_CACHE) { $env:DEADLOAD_BUILD_CACHE = Join-Path $repo 'build\cache' }
     $build = @{ OutputPath = (Join-Path $run 'build') }
-    if ($NoSign) { $build['NoSign'] = $true }
+    if ($NoSign) { $build['NoSign'] = $true; $build['AllowUnsignedDiagnostic'] = $true }
     $summary = & (Join-Path $copy 'build\Build.ps1') @build | Select-Object -Last 1
     if (-not $summary.Package) { throw 'The upgrade build made no package.' }
     if (-not $summary.Setup) { throw 'The upgrade build made no setup EXE.' }
+    if (-not $summary.Diagnostic) { throw 'The upgrade build made no diagnostic EXE.' }
     Copy-Item -LiteralPath $summary.Package, $summary.Setup -Destination $in
+    Copy-Item -LiteralPath $summary.Diagnostic -Destination (Join-Path $in 'DeadLoad-Diagnostic.exe')
+    if ($NoSign)
+    {
+        # The same unsigned probe, compiled without -AllowUnsignedDiagnostic (ps2exe comes from
+        # the build cache the build just used).
+        $probe = Join-Path $run 'build\pack\tools\payload\tools\Measure-AutodeskFootprint.ps1'
+        Import-Module (Join-Path $copy 'build\DeadLoadSetup.psm1') -Force
+        Import-DLPs2exe -Lock (Get-DLSetupLock)
+        [void](New-DLDiagnosticExe -Probe $probe -WorkPath (Join-Path $run 'build\diagnostic-strict') -OutputFile (Join-Path $in 'DeadLoad-Diagnostic-strict.exe') -Version $upgrade)
+    }
 }
 finally
 {
