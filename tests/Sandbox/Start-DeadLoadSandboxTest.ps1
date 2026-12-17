@@ -18,6 +18,13 @@
         and DONE to the out folder. The launcher waits for DONE, then closes the sandbox (which
         discards it) unless -KeepOpen is given, and returns the counts from summary.txt.
 
+        Windows Sandbox does not start when a mapped folder is on a network or virtual drive, so
+        when the repository is not on a local fixed disk the run folder is
+        %LOCALAPPDATA%\DeadLoad-dev\sandbox\<stamp> instead (not %LOCALAPPDATA%\DeadLoad, which
+        belongs to the installed product). If no sandbox session appears within 3
+        minutes of opening the .wsb, the launcher stops with an error and closes nothing: a
+        sandbox running then is not this run's.
+
     .PARAMETER Package
         The package to install first. Default: out\deadload.<ModuleVersion>.nupkg.
 
@@ -94,7 +101,11 @@ $sandbox = Join-Path $env:SystemRoot 'System32\WindowsSandbox.exe'
 if (-not $NoLaunch -and -not (Test-Path -LiteralPath $sandbox)) { throw 'Windows Sandbox is not enabled on this machine.' }
 if (-not $NoLaunch -and @(Get-DLSandboxProcess).Count -gt 0) { throw 'A Windows Sandbox is already running; only one can run at a time. Close it first.' }
 
-$run = Join-Path $repo ('out\sandbox\{0}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$localRepo = $false
+if (-not $repo.StartsWith('\\')) { $localRepo = ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($repo)).DriveType -eq [IO.DriveType]::Fixed) }
+if ($localRepo) { $run = Join-Path $repo ('out\sandbox\{0}' -f $stamp) }
+else { $run = Join-Path $env:LOCALAPPDATA ('DeadLoad-dev\sandbox\{0}' -f $stamp) }
 $in = Join-Path $run 'in'
 $out = Join-Path $run 'out'
 New-Item -ItemType Directory -Path $in, $out -Force | Out-Null
@@ -183,6 +194,13 @@ if ($NoLaunch)
     return [pscustomobject]@{ RunPath = $run; Results = $out; InstallVersion = [string]$version; UpgradeVersion = $upgrade; Wsb = $wsbPath }
 }
 Start-Process -FilePath $sandbox -ArgumentList ('"{0}"' -f $wsbPath)
+$session = $false
+for ($i = 0; $i -lt 36 -and -not $session; $i++)
+{
+    Start-Sleep -Seconds 5
+    $session = [bool](Get-Process -Name 'WindowsSandboxRemoteSession', 'WindowsSandboxClient' -ErrorAction SilentlyContinue)
+}
+if (-not $session) { throw ('The sandbox did not start within 3 minutes of opening {0}. Nothing was closed.' -f $wsbPath) }
 
 $done = Join-Path $out 'DONE'
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
