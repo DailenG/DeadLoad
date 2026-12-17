@@ -87,7 +87,9 @@ namespace DeadLoad.Tray
                     Application.SetCompatibleTextRenderingDefault(false);
                     // Awaited user actions resume on the UI thread through this context.
                     SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-                    using (var context = new TrayContext(settings, openSignal, open))
+                    // Only the tray that holds the mutex creates the exit event the uninstall sets.
+                    using (var watch = new InstallWatch(TrayPaths.InstallRoot, InstallWatch.ExitEventName))
+                    using (var context = new TrayContext(settings, openSignal, watch, open))
                     {
                         Application.Run(context);
                     }
@@ -188,6 +190,14 @@ namespace DeadLoad.Tray
                     Write(lines);
                     return 1;
                 }
+                string exitWatch = ExitWatchCheck();
+                lines.Add("ExitWatchCheck=" + exitWatch);
+                if (exitWatch != "OK")
+                {
+                    lines.Add("SelfTest=FAILED exit watch");
+                    Write(lines);
+                    return 1;
+                }
                 lines.Add("SelfTest=OK");
             }
             catch (Exception ex)
@@ -198,6 +208,58 @@ namespace DeadLoad.Tray
             }
             Write(lines);
             return 0;
+        }
+
+        /// <summary>
+        /// The uninstall triggers (D43) on a scratch install folder in %TEMP%: a missing engine
+        /// counts only once confirmed, an engine that comes back (an upgrade's folder swap)
+        /// cancels it, and a set exit event is seen. Writes nothing outside that folder.
+        /// </summary>
+        private static string ExitWatchCheck()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DeadLoadTray-selftest-" + Guid.NewGuid().ToString("N"));
+            string manifest = InstallWatch.EngineManifest(root);
+            string name = @"Local\DeadLoadTray.Exit.SelfTest-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(manifest));
+                File.WriteAllText(manifest, "@{}");
+                using (var watch = new InstallWatch(root, name))
+                {
+                    DateTime now = DateTime.UtcNow;
+                    DateTime later = now + InstallWatch.ConfirmAfter;
+                    if (!watch.Armed || watch.InstallGone(now)) { return "FAILED engine present"; }
+                    File.Delete(manifest);
+                    if (watch.InstallGone(now)) { return "FAILED first miss ended the tray"; }
+                    File.WriteAllText(manifest, "@{}");
+                    if (watch.InstallGone(later)) { return "FAILED an engine back in place ended the tray"; }
+                    File.Delete(manifest);
+                    watch.InstallGone(now);
+                    if (!watch.InstallGone(later)) { return "FAILED confirmed miss"; }
+                    if (watch.ExitSignal == null || watch.ExitRequested) { return "FAILED exit event"; }
+                    using (EventWaitHandle signal = EventWaitHandle.OpenExisting(name)) { signal.Set(); }
+                    if (!watch.ExitRequested) { return "FAILED exit event not seen"; }
+                }
+                return "OK";
+            }
+            finally
+            {
+                // Its own scratch folders only, each removed when empty.
+                try
+                {
+                    if (File.Exists(manifest)) { File.Delete(manifest); }
+                    string folder = Path.GetDirectoryName(manifest);
+                    while (folder.Length >= root.Length)
+                    {
+                        if (Directory.Exists(folder)) { Directory.Delete(folder, false); }
+                        folder = Path.GetDirectoryName(folder);
+                    }
+                }
+                catch (IOException)
+                {
+                    // A scratch folder left in %TEMP% is harmless.
+                }
+            }
         }
 
         /// <summary>

@@ -21,6 +21,9 @@ namespace DeadLoad.Tray
         private static readonly TimeSpan RequestedRunPollInterval = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan RequestedRunWatchLimit = TimeSpan.FromMinutes(90);
         private static readonly TimeSpan LowDiskQuietPeriod = TimeSpan.FromHours(4);
+        // Is the install still there (D43)? A cheap file check; a first miss is confirmed sooner.
+        private static readonly TimeSpan InstallCheckInterval = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan InstallConfirmInterval = InstallWatch.ConfirmAfter + TimeSpan.FromMilliseconds(500);
         private const int BalloonMilliseconds = 10000;
         private bool balloonVisible;
         private DateTime? watchRequestedRunUntilUtc;
@@ -49,12 +52,18 @@ namespace DeadLoad.Tray
         private bool collectLogsRunning;
         private readonly SynchronizationContext uiContext;
         private readonly RegisteredWaitHandle openWait;
+        private readonly InstallWatch installWatch;
+        private readonly Timer installTimer;
+        private readonly RegisteredWaitHandle exitWait;
+        private bool exited;
 
         /// <param name="openSignal">Set by a second start with --open (Program): opens the window.</param>
+        /// <param name="watch">Says when DeadLoad is being uninstalled: the tray then leaves (D43).</param>
         /// <param name="openNow">Started with --open: the window opens once the message loop runs.</param>
-        public TrayContext(TraySettings initialSettings, EventWaitHandle openSignal, bool openNow)
+        public TrayContext(TraySettings initialSettings, EventWaitHandle openSignal, InstallWatch watch, bool openNow)
         {
             settings = initialSettings;
+            installWatch = watch;
             state = TrayState.Load(TrayPaths.TrayStateFile);
             uiContext = SynchronizationContext.Current;
 
@@ -79,8 +88,17 @@ namespace DeadLoad.Tray
             menu.Items.Add(helpItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, OnExit));
-            // The journals folder can appear after start (a first Revit launch); look again on open.
-            menu.Opening += (sender, args) => journalsItem.Enabled = TrayPaths.NewestJournalsFolder() != null;
+            menu.Opening += (sender, args) =>
+            {
+                // A menu of an uninstalled DeadLoad would offer actions that can only fail.
+                if (CheckInstall())
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                // The journals folder can appear after start (a first Revit launch); look again on open.
+                journalsItem.Enabled = TrayPaths.NewestJournalsFolder() != null;
+            };
 
             icon = new NotifyIcon
             {
@@ -101,6 +119,18 @@ namespace DeadLoad.Tray
             timer = new Timer { Interval = (int)PollInterval.TotalMilliseconds };
             timer.Tick += (sender, args) => Poll();
             timer.Start();
+
+            installTimer = new Timer { Interval = (int)InstallCheckInterval.TotalMilliseconds };
+            installTimer.Tick += (sender, args) => CheckInstall();
+            installTimer.Start();
+            WaitHandle exitSignal = installWatch.ExitSignal;
+            if (exitSignal != null)
+            {
+                // The uninstall's request arrives on a pool thread; the tray leaves on the UI thread.
+                exitWait = ThreadPool.RegisterWaitForSingleObject(exitSignal,
+                    (stateObject, timedOut) => uiContext.Post(unused => ExitThread(), null),
+                    null, Timeout.Infinite, true);
+            }
 
             // Program already checked ShowTray with these settings; ExitThread here, before the
             // message loop runs, would be lost, so the first pass skips the policy reload.
@@ -157,6 +187,23 @@ namespace DeadLoad.Tray
                 // Fall through to the stock icon; a missing icon must not stop the tray.
             }
             return SystemIcons.Application;
+        }
+
+        /// <summary>
+        /// Leaves when the uninstall asked or the engine is gone (D43): hiding the icon and
+        /// closing the window as the Exit item does. True when the tray is leaving.
+        /// </summary>
+        private bool CheckInstall()
+        {
+            if (exited) { return true; }
+            if (installWatch.ExitRequested || installWatch.InstallGone(DateTime.UtcNow))
+            {
+                ExitThread();
+                return true;
+            }
+            TimeSpan next = installWatch.Confirming ? InstallConfirmInterval : InstallCheckInterval;
+            if (installTimer.Interval != (int)next.TotalMilliseconds) { installTimer.Interval = (int)next.TotalMilliseconds; }
+            return false;
         }
 
         private void ApplyMenuPolicy()
@@ -496,8 +543,13 @@ namespace DeadLoad.Tray
 
         protected override void ExitThreadCore()
         {
+            // The exit event and the Exit item can both arrive; leave once.
+            if (exited) { return; }
+            exited = true;
             timer.Stop();
+            installTimer.Stop();
             openWait.Unregister(null);
+            if (exitWait != null) { exitWait.Unregister(null); }
             // Hide first, or the icon lingers in the notification area until the mouse passes over it.
             icon.Visible = false;
             // Dispose, not Close: closing a window with a cleanup running only hides it.
@@ -510,6 +562,7 @@ namespace DeadLoad.Tray
             if (disposing)
             {
                 timer.Dispose();
+                installTimer.Dispose();
                 icon.Dispose();
                 menu.Dispose();
             }
