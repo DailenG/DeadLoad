@@ -52,6 +52,12 @@ Two packages run the same install steps (`packaging\shared\DeadLoad.Install.psm1
   Chocolatey keeps its own record, so this path adds no Apps and features entry (it updates an
   existing one). The setup EXE over a Chocolatey install upgrades it in place; any uninstall, either
   way, removes the entry.
+- **winget** (from 0.3.0, once the release's manifest is accepted into the community repository;
+  ARCHITECTURE D42): `winget install DeadLoad.DeadLoad` runs the same setup EXE with
+  `-DeployMode NonInteractive` (progress, no questions; `--silent` uses `-DeployMode Silent`,
+  `--interactive` the setup's own dialogs). winget asks for administrator rights; the setup's exit
+  codes (section 3) are mapped to winget's messages. `winget upgrade` and `winget repair` run the
+  newer setup and `-DeploymentType Repair`.
 
 Both run elevated under Windows PowerShell 5.1 (64-bit; a 32-bit host is refused because it would
 write the wrong registry view and Program Files). In order, every step idempotent:

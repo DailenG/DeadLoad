@@ -110,6 +110,9 @@ your own feed:
 choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"
 ```
 
+From 0.3.0, once its manifest is accepted into the winget community repository:
+`winget install DeadLoad.DeadLoad` (the same setup EXE; winget asks for administrator rights).
+
 To build both from source instead:
 
 ```powershell

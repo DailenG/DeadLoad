@@ -52,7 +52,8 @@
         8. Runs choco pack into <OutputPath> when choco is on PATH.
         9. With -Release only: copies the release assets into <OutputPath>\release
            (DeadLoad-<v>-Setup.exe, DeadLoad-Diagnostic-<v>.exe, deadload.<v>.nupkg,
-           DeadLoad-PolicyTemplates-<v>.zip, the signed Measure-AutodeskFootprint.ps1, an
+           DeadLoad-PolicyTemplates-<v>.zip, the signed Measure-AutodeskFootprint.ps1, the
+           winget manifest for the setup EXE from build\New-DeadLoadWingetManifest.ps1, an
            UNSIGNED.txt marker when not signed) and writes SHA256SUMS.txt.
 
         Returns one summary object: Version, Signed, FileCount, StagePath, Package, Setup,
@@ -459,6 +460,9 @@ if ($Release)
     if (-not (Test-Path -LiteralPath $signedProbe)) { throw 'The package carries no tools\Measure-AutodeskFootprint.ps1.' }
     [System.IO.File]::Copy($signedProbe, (Join-Path $releaseFolder 'Measure-AutodeskFootprint.ps1'), $true)
     [System.IO.File]::Copy($diagnosticFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($diagnosticFile))), $true)
+    # The winget manifest names the setup EXE by its release download URL and sha256; the owner
+    # submits it to the community repository after publishing (docs/RELEASING.md).
+    [void](& (Join-Path $PSScriptRoot 'New-DeadLoadWingetManifest.ps1') -Version $version -InstallerPath $releaseSetup -OutputPath $releaseFolder)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $policyZip = Join-Path $releaseFolder ('DeadLoad-PolicyTemplates-{0}.zip' -f $version)
     [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $payload 'policy'), $policyZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)

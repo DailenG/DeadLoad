@@ -532,6 +532,7 @@ Describe 'Package and build scripts, static checks' {
             @{ Path = (Join-Path $repo 'build\Build.ps1'); Name = 'Build.ps1' }
             @{ Path = (Join-Path $repo 'build\DeadLoadSetup.psm1'); Name = 'DeadLoadSetup.psm1' }
             @{ Path = (Join-Path $repo 'build\setup.lock.psd1'); Name = 'setup.lock.psd1' }
+            @{ Path = (Join-Path $repo 'build\New-DeadLoadWingetManifest.ps1'); Name = 'New-DeadLoadWingetManifest.ps1' }
             Get-ChildItem -LiteralPath (Join-Path $repo 'tests\Sandbox') -File -Filter '*.ps1' | ForEach-Object { @{ Path = $_.FullName; Name = $_.Name } }
         )
         $script:ScriptCases = @(

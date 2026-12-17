@@ -12,6 +12,9 @@ How DeadLoad is versioned and released. The decision behind it is ARCHITECTURE D
 - The diagnostic probe (`tools/Measure-AutodeskFootprint.ps1`) keeps its own version
   (`$script:ProbeVersion`) and ships inside every product release, also inside the diagnostic EXE
   `DeadLoad-Diagnostic-<version>.exe`, which carries the product version.
+- The winget manifest (`build/New-DeadLoadWingetManifest.ps1`) takes its version from
+  `ModuleVersion` and its sha256 from the release's setup EXE; `tests/Winget.Tests.ps1` checks its
+  switches and exit codes against the setup's.
 - Tags are `vX.Y.Z`, annotated, created by the maintainer only. No prerelease suffixes: the setup EXE and the
   tray version cannot carry them; a preview is stated in the release title.
 - A released version is never rebuilt. Any fix is a new patch number.
@@ -74,7 +77,7 @@ The same list is the Release issue form; open one per release.
    to the release.
 8. If the policy templates changed: load them in the Group Policy editor (gpedit or GPMC).
 9. Publish the release. The website republishes from it. Push the Chocolatey package to any private
-   feeds; from 0.3.0, open the winget pull request.
+   feeds; from 0.3.0, open the winget pull request (section 5).
 10. Smoke-install from the public download link on a clean VM; move ROADMAP "Now".
 
 ## 4. Signing
@@ -99,8 +102,9 @@ dirty tree or a HEAD not tagged `v<ModuleVersion>`, stamps the commit into the t
 `build.json`, signs once, requires a timestamp on every signature, and writes `out\release\` (the
 setup EXE `DeadLoad-<version>-Setup.exe`, the diagnostic EXE `DeadLoad-Diagnostic-<version>.exe`,
 the Chocolatey package `deadload.<version>.nupkg`, `DeadLoad-PolicyTemplates-<version>.zip`, the probe
-`Measure-AutodeskFootprint.ps1`, `SHA256SUMS.txt`, and `UNSIGNED.txt` when unsigned). The
-diagnostic EXE is signed and checked like the setup EXE (same
+`Measure-AutodeskFootprint.ps1`, the winget manifest `DeadLoad.DeadLoad.yaml`,
+`DeadLoad.DeadLoad.installer.yaml` and `DeadLoad.DeadLoad.locale.en-US.yaml`, `SHA256SUMS.txt`,
+and `UNSIGNED.txt` when unsigned). The diagnostic EXE is signed and checked like the setup EXE (same
 kit, a timestamp required, the same signer subject as every other file); at run time it refuses a
 probe that is not signed by its own signer, so an unsigned release would ship a diagnostic that
 refuses to run. `-AllowUnsignedDiagnostic` (development builds only) is refused with `-Release`.
@@ -114,3 +118,35 @@ timestamp (the build checks it). Export the signer certificate from a signed fil
 and attach it to the draft (checklist step 6) so organizations that run PowerShell under
 `AllSigned` can trust that release's publisher; otherwise keep `RemoteSigned`. See
 docs/OPERATIONS.md section 8.
+
+## 5. winget
+
+The package is `DeadLoad.DeadLoad` (ARCHITECTURE D42). Every release carries its manifest as three
+assets, written by `build/New-DeadLoadWingetManifest.ps1` with the setup EXE's release URL and
+sha256 (schema 1.28.0, the version the winget-pkgs pull request template asks for; check that
+template before each submission and move `$manifestVersion` in the script when it changes). Only
+the owner submits, after the release is published (the installer URL must download):
+
+1. Download the three `DeadLoad.DeadLoad*.yaml` assets of the published release into a folder
+   and check them against `SHA256SUMS.txt`.
+2. `winget validate --manifest <folder>` must say "Manifest validation succeeded".
+3. On a disposable VM (never a workstation), `winget settings --enable LocalManifestFiles` from
+   an elevated prompt, then `winget install --manifest <folder>`: expect the UAC prompt, a silent
+   install with progress, exit 0, and DeadLoad in Apps and features; `winget list DeadLoad`
+   finds it by its product code. `winget uninstall DeadLoad.DeadLoad` must remove it.
+4. Fork https://github.com/microsoft/winget-pkgs, copy the files to
+   `manifests/d/DeadLoad/DeadLoad/<version>/`, commit only that folder, and open a pull request
+   titled `New package: DeadLoad.DeadLoad version <version>` (`Update: DeadLoad.DeadLoad to
+   <version>` after the first). Tick the template's checklist (CLA, one manifest, validated,
+   tested) and answer the validation bot. Microsoft's pipeline downloads and scans the EXE; a
+   SmartScreen or antivirus finding blocks the merge, so submit only signed releases.
+5. A release that is never published or is withdrawn gets no winget pull request; a merged
+   version that turns out broken is removed with a pull request deleting its folder.
+
+To make the manifest of an already published release (for example 0.2.0, released before the
+generator existed), from the release's `SHA256SUMS.txt`:
+
+```powershell
+pwsh -NoProfile -File build\New-DeadLoadWingetManifest.ps1 -Version 0.2.0 -Sha256Sums .\SHA256SUMS.txt -OutputPath out\winget\0.2.0
+winget validate --manifest out\winget\0.2.0
+```
