@@ -38,18 +38,25 @@
            and DEADLOAD_SIGN_PROFILE when set, else from the kit's own AZURE_TRUSTED_SIGNING_*
            settings. Otherwise, or with -NoSign, it says UNSIGNED development build. This
            script never reads, prints or passes a credential.
-        6. Setup EXE: the signed payload and install module go into the setup package, which
+        6. Diagnostic EXE (D41): the signed probe goes into packaging\diagnostic\DeadLoad-Diagnostic.ps1
+           with its sha256, compiled with ps2exe into <OutputPath>\DeadLoad-Diagnostic-<v>.exe
+           (console, x64, asInvoker, version resource <v>.0), signed and verified like the
+           rest, then added to both packages' payload as tools\DeadLoad-Diagnostic.exe (the
+           Start menu entry "DeadLoad diagnostic" starts it). It refuses to run unless it and
+           the probe carry the same valid signer, so an unsigned build refuses too, unless built
+           with -AllowUnsignedDiagnostic.
+        7. Setup EXE: the signed payload and install module go into the setup package, which
            is zipped into packaging\setup\DeadLoad-Setup.ps1 and compiled with ps2exe into
            <OutputPath>\DeadLoad-<v>-Setup.exe (console, x64, requireAdministrator, version
            resource <v>.0); the EXE is then signed and verified like the rest.
-        7. Runs choco pack into <OutputPath> when choco is on PATH.
-        8. With -Release only: copies the release assets into <OutputPath>\release
-           (DeadLoad-<v>-Setup.exe, deadload.<v>.nupkg, DeadLoad-PolicyTemplates-<v>.zip, the
-           signed Measure-AutodeskFootprint.ps1, an UNSIGNED.txt marker when not signed) and
-           writes SHA256SUMS.txt.
+        8. Runs choco pack into <OutputPath> when choco is on PATH.
+        9. With -Release only: copies the release assets into <OutputPath>\release
+           (DeadLoad-<v>-Setup.exe, DeadLoad-Diagnostic-<v>.exe, deadload.<v>.nupkg,
+           DeadLoad-PolicyTemplates-<v>.zip, the signed Measure-AutodeskFootprint.ps1, an
+           UNSIGNED.txt marker when not signed) and writes SHA256SUMS.txt.
 
         Returns one summary object: Version, Signed, FileCount, StagePath, Package, Setup,
-        Missing, Commit (-Release only) and ReleasePath (-Release only).
+        Diagnostic, Missing, Commit (-Release only) and ReleasePath (-Release only).
         Runs under PowerShell 7; also under Windows PowerShell 5.1 where the tools allow.
 
     .PARAMETER Configuration
@@ -76,6 +83,12 @@
         payload root, and writes the release assets (the setup EXE included) with
         SHA256SUMS.txt.
 
+    .PARAMETER AllowUnsignedDiagnostic
+        Development builds only: the diagnostic EXE runs even though neither it nor its probe is
+        signed (it says DEVELOPMENT BUILD on every run). Without it an unsigned build makes a
+        diagnostic EXE that refuses to run. A signed EXE always checks its probe's signer,
+        whatever this switch says. Refused with -Release.
+
     .EXAMPLE
         pwsh -NoProfile -File build\Build.ps1 -NoSign -SkipTray -StageOnly
 #>
@@ -87,7 +100,8 @@ param
     [switch]$NoSign,
     [switch]$SkipTray,
     [switch]$StageOnly,
-    [switch]$Release
+    [switch]$Release,
+    [switch]$AllowUnsignedDiagnostic
 )
 
 $ErrorActionPreference = 'Stop'
@@ -157,6 +171,7 @@ $commit = $null
 if ($Release)
 {
     if ($StageOnly -or $SkipTray) { throw '-Release builds the full package: it cannot be combined with -StageOnly or -SkipTray.' }
+    if ($AllowUnsignedDiagnostic) { throw '-Release cannot be combined with -AllowUnsignedDiagnostic: a released diagnostic must check its signer.' }
     if (-not (Get-Command -Name git -CommandType Application -ErrorAction SilentlyContinue)) { throw '-Release needs git on PATH.' }
     $dirty = @(Invoke-DLGit -Argument @('status', '--porcelain', '--untracked-files=normal'))
     if ($dirty.Count -gt 0) { throw ("-Release refuses a dirty working tree:`n  " + ($dirty -join "`n  ")) }
@@ -262,7 +277,7 @@ foreach ($file in $stagedFiles) { Write-Host ('  {0}' -f $file.Substring($stage.
 if ($StageOnly)
 {
     Write-Host 'Stopped after staging (-StageOnly): not signed, not packed.'
-    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Setup = $null; Missing = @($missing); Commit = $commit; ReleasePath = $null }
+    return [pscustomobject]@{ Version = $version; Signed = $false; FileCount = $stagedFiles.Count; StagePath = $stage; Package = $null; Setup = $null; Diagnostic = $null; Missing = @($missing); Commit = $commit; ReleasePath = $null }
 }
 
 # 4. Package working copies. Chocolatey: the nuspec, the Chocolatey scripts, the shared install
@@ -383,14 +398,39 @@ else
     Write-Warning 'UNSIGNED development build: not for deployment (FR-22 requires every script and binary signed; AllSigned refuses it).'
 }
 
-# 6. Setup EXE from the signed files, then signed itself.
+# 6. Diagnostic EXE from the probe as signed in the package, then signed itself, then into the
+#    payload both packages install (before the setup package copies the payload).
+$diagnosticFile = $null
+$signedProbe = Join-Path $payload 'tools\Measure-AutodeskFootprint.ps1'
+if (Test-Path -LiteralPath $signedProbe)
+{
+    $diagnosticWork = Join-Path $OutputPath 'diagnostic'
+    Reset-DLBuildFolder -Path $diagnosticWork
+    $diagnosticArguments = @{ Probe = $signedProbe; WorkPath = $diagnosticWork; OutputFile = (Join-Path $OutputPath ('DeadLoad-Diagnostic-{0}.exe' -f $version)); Version = $version }
+    if ($AllowUnsignedDiagnostic) { $diagnosticArguments.AllowUnsigned = $true }
+    $diagnosticFile = New-DLDiagnosticExe @diagnosticArguments
+    if ($signingReady) { Invoke-DLSignAndVerify -Path @($diagnosticFile) }
+    elseif ($AllowUnsignedDiagnostic) { Write-Warning 'The diagnostic EXE is a DEVELOPMENT BUILD: unsigned, and its signature check is off (-AllowUnsignedDiagnostic).' }
+    else { Write-Warning 'The diagnostic EXE is unsigned and refuses to run (it requires its own signer on its probe); build with -AllowUnsignedDiagnostic to try it on a test machine.' }
+    $installedDiagnostic = Join-Path $payload 'tools\DeadLoad-Diagnostic.exe'
+    [System.IO.File]::Copy($diagnosticFile, $installedDiagnostic, $true)
+    [System.IO.File]::WriteAllText(($installedDiagnostic + '.ignore'), '')
+    Write-Host ('Diagnostic: {0}' -f $diagnosticFile)
+}
+else
+{
+    Write-Warning 'The package carries no tools\Measure-AutodeskFootprint.ps1; no diagnostic EXE was built.'
+    $missing.Add('DeadLoad-Diagnostic.exe')
+}
+
+# 7. Setup EXE from the signed files, then signed itself.
 Copy-DLTree -Source $payload -Destination (Join-Path $setupPackage 'Files')
 [System.IO.File]::Copy((Join-Path $pack 'tools\DeadLoad.Install.psm1'), (Join-Path $setupPackage 'SupportFiles\DeadLoad.Install.psm1'), $true)
 $setupFile = New-DLSetupExe -PackagePath $setupPackage -WorkPath $setupWork -OutputFile (Join-Path $OutputPath ('DeadLoad-{0}-Setup.exe' -f $version)) -Version $version
 if ($signingReady) { Invoke-DLSignAndVerify -Path @($setupFile) }
 Write-Host ('Setup: {0}' -f $setupFile)
 
-# 7. Pack.
+# 8. Pack.
 $packageFile = $null
 $choco = Get-Command -Name choco -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($choco)
@@ -405,7 +445,7 @@ else
     Write-Warning ('choco is not on PATH; the package folder is ready at {0} but no .nupkg was made.' -f $pack)
 }
 
-# 8. Release assets and checksums.
+# 9. Release assets and checksums.
 $releaseFolder = $null
 if ($Release)
 {
@@ -413,11 +453,12 @@ if ($Release)
     $releaseFolder = Join-Path $OutputPath 'release'
     Reset-DLBuildFolder -Path $releaseFolder
     [System.IO.File]::Copy($packageFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($packageFile))), $true)
-    [System.IO.File]::Copy($setupFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($setupFile))), $true)
+    $releaseSetup = Join-Path $releaseFolder ([System.IO.Path]::GetFileName($setupFile))
+    [System.IO.File]::Copy($setupFile, $releaseSetup, $true)
     # The probe as signed in the package, so the release asset and the installed copy match.
-    $signedProbe = Join-Path $payload 'tools\Measure-AutodeskFootprint.ps1'
     if (-not (Test-Path -LiteralPath $signedProbe)) { throw 'The package carries no tools\Measure-AutodeskFootprint.ps1.' }
     [System.IO.File]::Copy($signedProbe, (Join-Path $releaseFolder 'Measure-AutodeskFootprint.ps1'), $true)
+    [System.IO.File]::Copy($diagnosticFile, (Join-Path $releaseFolder ([System.IO.Path]::GetFileName($diagnosticFile))), $true)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $policyZip = Join-Path $releaseFolder ('DeadLoad-PolicyTemplates-{0}.zip' -f $version)
     [System.IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $payload 'policy'), $policyZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
@@ -436,7 +477,7 @@ if ($Release)
 }
 
 $packFiles = @(Get-DLBuildFiles -Path $pack)
-Write-Host ('Summary: version {0}; signed {1}; {2} files; package {3}; setup {4}' -f $version, $(if ($signed) { 'yes' } else { 'no' }), $packFiles.Count, $(if ($packageFile) { $packageFile } else { '(none)' }), $setupFile)
+Write-Host ('Summary: version {0}; signed {1}; {2} files; package {3}; setup {4}; diagnostic {5}' -f $version, $(if ($signed) { 'yes' } else { 'no' }), $packFiles.Count, $(if ($packageFile) { $packageFile } else { '(none)' }), $setupFile, $(if ($diagnosticFile) { $diagnosticFile } else { '(none)' }))
 if ($missing.Count -gt 0) { Write-Host ('Missing from this build: {0}' -f ($missing -join ', ')) }
 
-[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Setup = $setupFile; Missing = @($missing); Commit = $commit; ReleasePath = $releaseFolder }
+[pscustomobject]@{ Version = $version; Signed = $signed; FileCount = $packFiles.Count; StagePath = $stage; Package = $packageFile; Setup = $setupFile; Diagnostic = $diagnosticFile; Missing = @($missing); Commit = $commit; ReleasePath = $releaseFolder }

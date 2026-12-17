@@ -37,6 +37,7 @@ $script:DLProjectUrl = 'https://github.com/DailenG/DeadLoad'
 # The tray's switch that opens the DeadLoad window (docs/design/ENGINE-UI-CONTRACT.md section 12).
 $script:DLTrayOpenSwitch = '--open'
 $script:DLShortcutDescription = 'Open DeadLoad: free space, cleanup reports and settings.'
+$script:DLDiagnosticShortcutDescription = 'Create a DeadLoad diagnostic: a zip for support that holds no names. No administrator rights needed.'
 # Task Scheduler's result while a task has not run yet (SCHED_S_TASK_HAS_NOT_RUN).
 $script:DLTaskHasNotRun = 267011
 
@@ -535,22 +536,50 @@ function Get-DLStartMenuShortcutPath
 {
     # The all-users Start menu (%ProgramData%\Microsoft\Windows\Start Menu\Programs): only
     # administrators and SYSTEM can write there.
-    return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad.lnk')
+    param ([ValidateSet('DeadLoad', 'Diagnostic')] [string]$Entry = 'DeadLoad')
+
+    $name = 'DeadLoad.lnk'
+    if ($Entry -eq 'Diagnostic') { $name = 'DeadLoad diagnostic.lnk' }
+    return (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) $name)
+}
+
+function Get-DLStartMenuEntry
+{
+    # What each Start menu entry points at. "DeadLoad": the tray with --open (opens the window,
+    # starting the tray when it is not running). "DeadLoad diagnostic": the diagnostic EXE (D41),
+    # which runs asInvoker, so it runs as the signed-in user without an elevation prompt.
+    param ([Parameter(Mandatory)] [string]$InstallPath, [ValidateSet('DeadLoad', 'Diagnostic')] [string]$Entry = 'DeadLoad')
+
+    if ($Entry -eq 'Diagnostic')
+    {
+        $folder = Join-Path $InstallPath 'tools'
+        $exe = Join-Path $folder 'DeadLoad-Diagnostic.exe'
+        $arguments = ''
+        $description = $script:DLDiagnosticShortcutDescription
+    }
+    else
+    {
+        $folder = Join-Path $InstallPath 'tray'
+        $exe = Join-Path $folder 'DeadLoadTray.exe'
+        $arguments = $script:DLTrayOpenSwitch
+        $description = $script:DLShortcutDescription
+    }
+    return [pscustomobject]@{ Target = $exe; Arguments = $arguments; Icon = ('{0},0' -f $exe); WorkingDirectory = $folder; Description = $description }
 }
 
 function Set-DLStartMenuShortcut
 {
     <#
         .SYNOPSIS
-            Creates or repairs the Start menu shortcut "DeadLoad": the tray exe with --open (opens
-            the DeadLoad window, starting the tray when it is not running), its icon, the tray
-            folder as working directory.
+            Creates or repairs a Start menu entry: "DeadLoad" (the tray exe with --open, which
+            opens the DeadLoad window) or "DeadLoad diagnostic" (tools\DeadLoad-Diagnostic.exe);
+            each with its exe's icon and folder as working directory.
 
         .DESCRIPTION
             Recreated when missing or when its target, arguments or icon differ; left alone
             otherwise. Written under a temporary name in the same folder and renamed into place,
             so a half-written shortcut never appears. Refuses a folder or shortcut that is a
-            reparse point. The engine's Maintenance run keeps the same shortcut in repair
+            reparse point. The engine's Maintenance run keeps the same shortcuts in repair
             (Repair-DLStartMenuShortcut in the engine).
 
         .OUTPUTS
@@ -560,12 +589,14 @@ function Set-DLStartMenuShortcut
     param
     (
         [Parameter(Mandatory)] [string]$InstallPath,
-        [string]$Path = (Get-DLStartMenuShortcutPath)
+        [ValidateSet('DeadLoad', 'Diagnostic')] [string]$Entry = 'DeadLoad',
+        [string]$Path
     )
 
-    $trayFolder = Join-Path $InstallPath 'tray'
-    $exe = Join-Path $trayFolder 'DeadLoadTray.exe'
-    $icon = '{0},0' -f $exe
+    if (-not $Path) { $Path = Get-DLStartMenuShortcutPath -Entry $Entry }
+    $spec = Get-DLStartMenuEntry -InstallPath $InstallPath -Entry $Entry
+    $exe = $spec.Target
+    $icon = $spec.Icon
     $folder = Split-Path -Path $Path -Parent
     if ([System.IO.Directory]::Exists($folder) -and (Test-DLReparsePoint -Item (Get-Item -LiteralPath $folder -Force)))
     {
@@ -580,13 +611,13 @@ function Set-DLStartMenuShortcut
             if (Test-DLReparsePoint -Item (Get-Item -LiteralPath $Path -Force)) { throw ('Refused: {0} is a reparse point.' -f $Path) }
             $current = $shell.CreateShortcut($Path)
             $same = [string]::Equals([string]$current.TargetPath, $exe, [System.StringComparison]::OrdinalIgnoreCase) -and
-                [string]::Equals([string]$current.Arguments, $script:DLTrayOpenSwitch, [System.StringComparison]::OrdinalIgnoreCase) -and
+                [string]::Equals([string]$current.Arguments, $spec.Arguments, [System.StringComparison]::OrdinalIgnoreCase) -and
                 [string]::Equals([string]$current.IconLocation, $icon, [System.StringComparison]::OrdinalIgnoreCase)
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($current)
             if ($same) { return 'Current' }
             $mode = 'Repaired'
         }
-        if (-not $PSCmdlet.ShouldProcess($Path, 'Write the DeadLoad Start menu shortcut')) { return 'WhatIf' }
+        if (-not $PSCmdlet.ShouldProcess($Path, 'Write the Start menu shortcut')) { return 'WhatIf' }
         if (-not [System.IO.Directory]::Exists($folder)) { [void][System.IO.Directory]::CreateDirectory($folder) }
         # WScript.Shell saves only names that end in .lnk.
         $temporary = Join-Path $folder ('DeadLoad.{0}.tmp.lnk' -f [guid]::NewGuid().ToString('N'))
@@ -594,10 +625,10 @@ function Set-DLStartMenuShortcut
         {
             $link = $shell.CreateShortcut($temporary)
             $link.TargetPath = $exe
-            $link.Arguments = $script:DLTrayOpenSwitch
+            $link.Arguments = $spec.Arguments
             $link.IconLocation = $icon
-            $link.WorkingDirectory = $trayFolder
-            $link.Description = $script:DLShortcutDescription
+            $link.WorkingDirectory = $spec.WorkingDirectory
+            $link.Description = $spec.Description
             $link.Save()
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($link)
             # [NullString]: PowerShell would pass $null as an empty path, which Replace refuses.
@@ -623,11 +654,12 @@ function Remove-DLStartMenuShortcut
             Removed, Absent, Refused (a reparse point is never deleted) or WhatIf.
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param ([string]$Path = (Get-DLStartMenuShortcutPath))
+    param ([ValidateSet('DeadLoad', 'Diagnostic')] [string]$Entry = 'DeadLoad', [string]$Path)
 
+    if (-not $Path) { $Path = Get-DLStartMenuShortcutPath -Entry $Entry }
     if (-not [System.IO.File]::Exists($Path)) { return 'Absent' }
     if (Test-DLReparsePoint -Item (Get-Item -LiteralPath $Path -Force)) { return 'Refused' }
-    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the DeadLoad Start menu shortcut')) { return 'WhatIf' }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove the Start menu shortcut')) { return 'WhatIf' }
     [System.IO.File]::Delete($Path)
     return 'Removed'
 }
@@ -1423,8 +1455,10 @@ function Install-DLProduct
               4. event source;
               5. HKLM\SOFTWARE\DeadLoad Version, InstallPath and the ReportOnly option;
               6. tray Run value (a running tray is never stopped: it keeps the old image until
-                 the user signs in again) and the all-users Start menu shortcut "DeadLoad"
-                 (created, or repaired when its target, arguments or icon differ);
+                 the user signs in again) and the all-users Start menu shortcuts "DeadLoad"
+                 and "DeadLoad diagnostic" (created, or repaired when their target, arguments
+                 or icon differ; the diagnostic entry removed when the payload has no
+                 diagnostic EXE);
               7. optional local policy templates;
               8. scheduled tasks, created or replaced by the installed engine;
               9. Apps and features: with -SetupExe the setup copies itself to
@@ -1544,6 +1578,21 @@ function Install-DLProduct
         }
         Write-Host ('Start menu shortcut {0}: {1}' -f (Get-DLStartMenuShortcutPath), $shortcut)
     }
+    # The diagnostic entry needs no tray: it starts tools\DeadLoad-Diagnostic.exe (D41). A
+    # payload without that EXE (a build without the probe) must not leave an entry pointing
+    # at nothing.
+    $diagnosticPath = Get-DLStartMenuShortcutPath -Entry Diagnostic
+    if ([System.IO.File]::Exists((Get-DLStartMenuEntry -InstallPath $InstallPath -Entry Diagnostic).Target))
+    {
+        try { $diagnosticShortcut = Set-DLStartMenuShortcut -InstallPath $InstallPath -Entry Diagnostic -Confirm:$false }
+        catch
+        {
+            $diagnosticShortcut = 'Failed'
+            Write-Warning ('Start menu shortcut not written: {0}' -f $_.Exception.Message)
+        }
+    }
+    else { $diagnosticShortcut = Remove-DLStartMenuShortcut -Entry Diagnostic -Confirm:$false }
+    Write-Host ('Start menu shortcut {0}: {1}' -f $diagnosticPath, $diagnosticShortcut)
 
     # 7. Optional local policy templates (domains normally use the central store).
     if ($Options.InstallAdmxLocally)
@@ -1599,7 +1648,7 @@ function Install-DLProduct
     Write-Host ('DeadLoad {0} installed in {1} and {2}.' -f $version, $InstallPath, $mode)
     $installedTray = $null
     if ($trayInstalled) { $installedTray = $trayExe }
-    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry; Shortcut = $shortcut; TrayStart = $trayStart; Mode = $mode }
+    return [pscustomobject]@{ Version = $version; InstallPath = $InstallPath; TrayExe = $installedTray; UninstallEntry = $entry; Shortcut = $shortcut; DiagnosticShortcut = $diagnosticShortcut; TrayStart = $trayStart; Mode = $mode }
 }
 
 function Uninstall-DLProduct
@@ -1610,7 +1659,7 @@ function Uninstall-DLProduct
 
         .DESCRIPTION
             Removes the scheduled tasks (first, so no run starts while files go), the tray Run
-            value, the Start menu shortcut, the event source, the setup copy, the program folder,
+            value, the Start menu shortcuts, the event source, the setup copy, the program folder,
             the Apps and features entry and the package's local registry values. DataPath (reports,
             logs) and any other local settings stay unless Options.PurgeData.
             HKLM\SOFTWARE\Policies\DeadLoad belongs to Group Policy and is never touched. A tray
@@ -1650,6 +1699,7 @@ function Uninstall-DLProduct
 
     Write-Host ('Tray Run value: {0}' -f (Remove-DLTrayRunKey -Confirm:$false))
     Write-Host ('Start menu shortcut: {0}' -f (Remove-DLStartMenuShortcut -Confirm:$false))
+    Write-Host ('Start menu shortcut DeadLoad diagnostic: {0}' -f (Remove-DLStartMenuShortcut -Entry Diagnostic -Confirm:$false))
     Write-Host ('Event source DeadLoad: {0}' -f (Unregister-DLEventSource -Confirm:$false))
 
     $setupResult = Remove-DLSetupCopy -Path (Join-Path $InstallPath 'setup') -Confirm:$false

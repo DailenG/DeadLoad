@@ -1,15 +1,17 @@
 <#
     .SYNOPSIS
-        Builds DeadLoad-<version>-Setup.exe for build/Build.ps1: fetches and checks the pinned
-        PSAppDeployToolkit and ps2exe (build/setup.lock.psd1), assembles the PSADT package and
-        compiles the wrapper (packaging/setup/DeadLoad-Setup.ps1) with the package inside.
+        Builds DeadLoad-<version>-Setup.exe and DeadLoad-Diagnostic-<version>.exe for
+        build/Build.ps1: fetches and checks the pinned PSAppDeployToolkit and ps2exe
+        (build/setup.lock.psd1), assembles the PSADT package and compiles the setup wrapper
+        (packaging/setup/DeadLoad-Setup.ps1) with the package inside, and the diagnostic wrapper
+        (packaging/diagnostic/DeadLoad-Diagnostic.ps1) with the signed probe inside (D41).
 
     .DESCRIPTION
         Downloads go to the build cache: DEADLOAD_BUILD_CACHE when set, else <repo>\build\cache
         (gitignored). Nothing downloaded is trusted by name: the toolkit zip must match the pinned
         sha256 and the ps2exe scripts their pinned sha256, or the build stops. Signing is not done
-        here; Build.ps1 signs the package's own scripts before New-DLSetupExe embeds them and
-        signs the EXE after.
+        here; Build.ps1 signs the package's own scripts and the probe before New-DLSetupExe and
+        New-DLDiagnosticExe embed them, and signs both EXEs after.
 
         Runs under PowerShell 7 and Windows PowerShell 5.1. ps2exe compiles with Windows
         PowerShell on its own when called from PowerShell 7.
@@ -19,6 +21,9 @@ Set-StrictMode -Version 2.0
 
 $script:DLRepoRoot = Split-Path -Path $PSScriptRoot -Parent
 $script:DLPayloadToken = '__DEADLOAD_SETUP_PAYLOAD__'
+$script:DLProbeToken = '__DEADLOAD_DIAGNOSTIC_PROBE__'
+$script:DLProbeHashToken = '__DEADLOAD_DIAGNOSTIC_SHA256__'
+$script:DLAllowUnsignedToken = '__DEADLOAD_DIAGNOSTIC_ALLOW_UNSIGNED__'
 
 function Get-DLSetupLock
 {
@@ -167,11 +172,17 @@ function Test-DLSetupExe
 {
     <#
         .SYNOPSIS
-            What the EXE must be: the product version in its version resource, a
-            requireAdministrator manifest and an x64 image. Returns the problems found.
+            What an EXE of the build must be: the product version in its version resource, the
+            requested execution level in its manifest (requireAdministrator for the setup,
+            asInvoker for the diagnostic) and an x64 image. Returns the problems found.
     #>
     [CmdletBinding()]
-    param ([Parameter(Mandatory)] [string]$Path, [Parameter(Mandatory)] [string]$Version)
+    param
+    (
+        [Parameter(Mandatory)] [string]$Path,
+        [Parameter(Mandatory)] [string]$Version,
+        [ValidateSet('requireAdministrator', 'asInvoker')] [string]$ExecutionLevel = 'requireAdministrator'
+    )
 
     $problems = New-Object 'System.Collections.Generic.List[string]'
     $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
@@ -183,7 +194,7 @@ function Test-DLSetupExe
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     # The manifest is an RT_MANIFEST resource in UTF-8 text.
     $text = [System.Text.Encoding]::ASCII.GetString($bytes)
-    if ($text -notmatch 'level=.requireAdministrator.') { $problems.Add('no requireAdministrator manifest') }
+    if ($text -notmatch ('level=.{0}.' -f $ExecutionLevel)) { $problems.Add(('no {0} manifest' -f $ExecutionLevel)) }
     $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
     $machine = [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
     if ($machine -ne 0x8664) { $problems.Add(('machine 0x{0:X4}, not x64 (0x8664)' -f $machine)) }
@@ -224,26 +235,115 @@ function New-DLSetupExe
     [System.IO.File]::WriteAllText($wrapperScript, $template.Replace($quoted, ("'{0}'" -f $base64)), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ('Setup package: {0:N1} MB zipped' -f ((New-Object System.IO.FileInfo $zip).Length / 1MB))
 
-    $copyright = @([System.IO.File]::ReadAllLines($License) | Where-Object { $_ -match '^Copyright ' } | Select-Object -First 1)
-    if ([System.IO.File]::Exists($OutputFile)) { [System.IO.File]::Delete($OutputFile) }
-    $ps2exeArguments = @{
-        inputFile    = $wrapperScript
-        outputFile   = $OutputFile
-        x64          = $true
-        requireAdmin = $true
-        iconFile     = $IconFile
-        title        = 'DeadLoad Setup'
-        description  = ('DeadLoad {0} Setup' -f $Version)
-        product      = 'DeadLoad'
-        company      = 'DeadLoad'
-        version      = ('{0}.0' -f $Version)
-    }
-    if ($copyright.Count -gt 0) { $ps2exeArguments.copyright = $copyright[0] }
-    $output = Invoke-ps2exe @ps2exeArguments *>&1 | Out-String
-    if (-not [System.IO.File]::Exists($OutputFile)) { throw ("ps2exe made no {0}:`n{1}" -f $OutputFile, $output) }
-    $problems = Test-DLSetupExe -Path $OutputFile -Version $Version
-    if ($problems.Count -gt 0) { throw ('{0}: {1}' -f $OutputFile, ($problems -join '; ')) }
+    Invoke-DLPs2exe -InputFile $wrapperScript -OutputFile $OutputFile -Version $Version -Title 'DeadLoad Setup' -Description ('DeadLoad {0} Setup' -f $Version) -RequireAdmin -IconFile $IconFile -License $License
     return $OutputFile
 }
 
-Export-ModuleMember -Function Get-DLSetupLock, Get-DLBuildCache, Get-DLToolkitArchive, Import-DLPs2exe, New-DLSetupPackage, Test-DLSetupExe, New-DLSetupExe
+function Invoke-DLPs2exe
+{
+    # Compiles one wrapper into a console x64 EXE with the product's version resource, then
+    # checks the result. Without -RequireAdmin the compiler's default manifest applies, which
+    # requests asInvoker: no elevation prompt, and no installer-detection heuristics either.
+    param
+    (
+        [Parameter(Mandatory)] [string]$InputFile,
+        [Parameter(Mandatory)] [string]$OutputFile,
+        [Parameter(Mandatory)] [string]$Version,
+        [Parameter(Mandatory)] [string]$Title,
+        [Parameter(Mandatory)] [string]$Description,
+        [switch]$RequireAdmin,
+        [Parameter(Mandatory)] [string]$IconFile,
+        [Parameter(Mandatory)] [string]$License
+    )
+
+    $copyright = @([System.IO.File]::ReadAllLines($License) | Where-Object { $_ -match '^Copyright ' } | Select-Object -First 1)
+    if ([System.IO.File]::Exists($OutputFile)) { [System.IO.File]::Delete($OutputFile) }
+    $ps2exeArguments = @{
+        inputFile   = $InputFile
+        outputFile  = $OutputFile
+        x64         = $true
+        iconFile    = $IconFile
+        title       = $Title
+        description = $Description
+        product     = 'DeadLoad'
+        company     = 'DeadLoad'
+        version     = ('{0}.0' -f $Version)
+    }
+    if ($RequireAdmin) { $ps2exeArguments.requireAdmin = $true }
+    if ($copyright.Count -gt 0) { $ps2exeArguments.copyright = $copyright[0] }
+    $output = Invoke-ps2exe @ps2exeArguments *>&1 | Out-String
+    if (-not [System.IO.File]::Exists($OutputFile)) { throw ("ps2exe made no {0}:`n{1}" -f $OutputFile, $output) }
+    $level = 'asInvoker'
+    if ($RequireAdmin) { $level = 'requireAdministrator' }
+    $problems = Test-DLSetupExe -Path $OutputFile -Version $Version -ExecutionLevel $level
+    if ($problems.Count -gt 0) { throw ('{0}: {1}' -f $OutputFile, ($problems -join '; ')) }
+}
+
+function New-DLDiagnosticScript
+{
+    <#
+        .SYNOPSIS
+            The diagnostic wrapper's text with the probe put in: the probe's bytes as base64,
+            their sha256, and whether an unsigned build may run (development builds only).
+            Fails when a placeholder is missing, so a renamed one cannot ship an empty probe.
+    #>
+    [CmdletBinding()]
+    param
+    (
+        [Parameter(Mandatory)] [string]$Probe,
+        [bool]$AllowUnsigned,
+        [string]$Wrapper = (Join-Path $script:DLRepoRoot 'packaging\diagnostic\DeadLoad-Diagnostic.ps1')
+    )
+
+    $text = [System.IO.File]::ReadAllText($Wrapper)
+    $bytes = [System.IO.File]::ReadAllBytes($Probe)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = (([System.BitConverter]::ToString($sha.ComputeHash($bytes))) -replace '-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    $allow = '0'
+    if ($AllowUnsigned) { $allow = '1' }
+    $values = [ordered]@{
+        $script:DLProbeToken         = [System.Convert]::ToBase64String($bytes)
+        $script:DLProbeHashToken     = $hash
+        $script:DLAllowUnsignedToken = $allow
+    }
+    foreach ($token in $values.Keys)
+    {
+        $quoted = "'{0}'" -f $token
+        if ($text.IndexOf($quoted, [System.StringComparison]::Ordinal) -lt 0) { throw ('{0} has no {1} placeholder.' -f $Wrapper, $quoted) }
+        $text = $text.Replace($quoted, ("'{0}'" -f $values[$token]))
+    }
+    return $text
+}
+
+function New-DLDiagnosticExe
+{
+    <#
+        .SYNOPSIS
+            Compiles DeadLoad-Diagnostic-<version>.exe (D41): the diagnostic wrapper with the
+            given probe inside (the copy already signed for the package), a console x64 EXE that
+            runs asInvoker. Build.ps1 signs it after. Returns the EXE path.
+    #>
+    [CmdletBinding()]
+    param
+    (
+        [Parameter(Mandatory)] [string]$Probe,
+        [Parameter(Mandatory)] [string]$WorkPath,
+        [Parameter(Mandatory)] [string]$OutputFile,
+        [Parameter(Mandatory)] [string]$Version,
+        [switch]$AllowUnsigned,
+        [string]$Wrapper = (Join-Path $script:DLRepoRoot 'packaging\diagnostic\DeadLoad-Diagnostic.ps1'),
+        [string]$IconFile = (Join-Path $script:DLRepoRoot 'design\brand\deadload.ico'),
+        [string]$License = (Join-Path $script:DLRepoRoot 'LICENSE')
+    )
+
+    [void][System.IO.Directory]::CreateDirectory($WorkPath)
+    $wrapperScript = Join-Path $WorkPath 'DeadLoad-Diagnostic.ps1'
+    $text = New-DLDiagnosticScript -Probe $Probe -AllowUnsigned ([bool]$AllowUnsigned) -Wrapper $Wrapper
+    [System.IO.File]::WriteAllText($wrapperScript, $text, (New-Object System.Text.UTF8Encoding($false)))
+    Invoke-DLPs2exe -InputFile $wrapperScript -OutputFile $OutputFile -Version $Version -Title 'DeadLoad diagnostic' -Description ('DeadLoad {0} diagnostic' -f $Version) -IconFile $IconFile -License $License
+    return $OutputFile
+}
+
+Export-ModuleMember -Function Get-DLSetupLock, Get-DLBuildCache, Get-DLToolkitArchive, Import-DLPs2exe, New-DLSetupPackage, Test-DLSetupExe, New-DLSetupExe,
+    New-DLDiagnosticScript, New-DLDiagnosticExe

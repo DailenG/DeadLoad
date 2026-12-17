@@ -10,7 +10,8 @@ How DeadLoad is versioned and released. The decision behind it is ARCHITECTURE D
   it by `build/Build.ps1` or checked against it by `tests/Version.Tests.ps1`. A build or test fails
   on any mismatch.
 - The diagnostic probe (`tools/Measure-AutodeskFootprint.ps1`) keeps its own version
-  (`$script:ProbeVersion`) and ships inside every product release.
+  (`$script:ProbeVersion`) and ships inside every product release, also inside the diagnostic EXE
+  `DeadLoad-Diagnostic-<version>.exe`, which carries the product version.
 - Tags are `vX.Y.Z`, annotated, created by the maintainer only. No prerelease suffixes: the setup EXE and the
   tray version cannot carry them; a preview is stated in the release title.
 - A released version is never rebuilt. Any fix is a new patch number.
@@ -96,11 +97,16 @@ On the maintainer's workstation: import the kit module (or set `DEADLOAD_SIGN_KI
 checkout), tag the release commit, then `pwsh -File build\Build.ps1 -Release`. `-Release` refuses a
 dirty tree or a HEAD not tagged `v<ModuleVersion>`, stamps the commit into the tray and
 `build.json`, signs once, requires a timestamp on every signature, and writes `out\release\` (the
-setup EXE `DeadLoad-<version>-Setup.exe`, the Chocolatey package `deadload.<version>.nupkg`,
-`DeadLoad-PolicyTemplates-<version>.zip`, the probe `Measure-AutodeskFootprint.ps1`,
-`SHA256SUMS.txt`, and `UNSIGNED.txt` when unsigned). Building the setup EXE needs ps2exe and
-PSAppDeployToolkit at the versions and hashes in `build/setup.lock.psd1`, downloaded on the first
-build (network access). Without signing configuration the build says
+setup EXE `DeadLoad-<version>-Setup.exe`, the diagnostic EXE `DeadLoad-Diagnostic-<version>.exe`,
+the Chocolatey package `deadload.<version>.nupkg`, `DeadLoad-PolicyTemplates-<version>.zip`, the probe
+`Measure-AutodeskFootprint.ps1`, `SHA256SUMS.txt`, and `UNSIGNED.txt` when unsigned). The
+diagnostic EXE is signed and checked like the setup EXE (same
+kit, a timestamp required, the same signer subject as every other file); at run time it refuses a
+probe that is not signed by its own signer, so an unsigned release would ship a diagnostic that
+refuses to run. `-AllowUnsignedDiagnostic` (development builds only) is refused with `-Release`.
+Building the setup and diagnostic EXEs needs ps2exe and PSAppDeployToolkit at the versions and
+hashes in `build/setup.lock.psd1`, downloaded on the first build (network access). Without signing
+configuration the build says
 `UNSIGNED development build`; unsigned builds are for test machines only.
 
 Trusted Signing certificates are short-lived (a new one daily), so every signature must carry a

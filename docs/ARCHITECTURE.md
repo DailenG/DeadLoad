@@ -73,6 +73,7 @@ is superseded by a new row. Dates are when the status was set.
 | D36 | Monitoring files: additive `last-maintenance.json`, `last-pressurecheck.json` and `last-ondemand.json` beside the unchanged `last-run.json`; a run that did not finish is recorded as Failed in its mode's file. | Accepted (2026-12-04) | The daily PressureCheck overwrote the weekly result within a day. Rejected: a `last-run.json` schema 2 with a per-mode section, which breaks the tray and RMM parsers. |
 | D37 | Run lock scopes (refines D33): one lock shared by all machine modes; a per-user lock for User runs that is not exclusive with machine runs. A lock held by an owner other than SYSTEM, Administrators or the caller fails the run. Each non-default data root gets its own lock name. | Accepted (2026-12-04) | User runs delete only, in their own profile, with their own rights, re-checking every item (SR-3), and write their own data root; an overlap costs at most a Missing skip. Locking across would let a user suppress SYSTEM runs or make Clean report Skipped. Failing on a foreign owner turns a silent shutdown by a standard user into an alert. |
 | D38 | The SYSTEM Maintenance run repairs the all-users Start menu shortcut `DeadLoad.lnk` when DeadLoad is installed (`InstallPath` set and the tray exe present): recreated when missing or when its target, arguments or icon differ, in report-only mode too, never under `-WhatIf`; the result goes to the run log and is never fatal; reparse points are refused (section 8). | Accepted (2026-12-08) | The shortcut is the users' only visible way into DeadLoad, and profile cleaners, users or other tools can remove it between installs. It is product upkeep, not cleanup, so report-only does not suppress it. The folder is writable only by administrators and SYSTEM, so no user-writable path is involved. The tray cannot repair it: it runs as the user. |
+| D41 | Diagnostic for people without DeadLoad: `DeadLoad-Diagnostic-<version>.exe`, compiled by the setup's pinned ps2exe (no new toolchain) from `packaging/diagnostic/DeadLoad-Diagnostic.ps1` with the signed probe and its sha256 embedded: a console x64 EXE with an `asInvoker` manifest, signed and timestamped like every other file, a release asset in `SHA256SUMS.txt`. It extracts the probe into a new folder in the user's own `%TEMP%`, holds it open read-only with write and delete sharing denied, and runs it only when the sha256 matches, its own signature is Valid and the probe's is Valid with the same signer subject (subject, not thumbprint: the signing certificates rotate daily); otherwise it exits 2 and runs nothing. An unsigned build refuses too, unless built with `Build.ps1 -AllowUnsignedDiagnostic` (development only, refused with `-Release`, announced on every run). It runs `Measure-AutodeskFootprint.ps1 -Diagnostic` with Windows PowerShell (`-ExecutionPolicy Bypass -File`) as the user, writes the zip to the Desktop (Downloads without one), says where it is and how to send it, and deletes its folder. The setup and the Chocolatey package install the same EXE as `<InstallDir>\tools\DeadLoad-Diagnostic.exe`, and the all-users Start menu entry "DeadLoad diagnostic" starts it, created, repaired and removed with "DeadLoad" by the same code and triggers (extends D38). | Proposed (2026-12-17) | `-ExecutionPolicy Bypass -File` instructions were the main support friction (#30); a signed EXE runs by double-click, and SmartScreen reputation follows the signer. The signer check keeps a modified copy from running a script under DeadLoad's name; the sha256 and the held handle keep the checked file the one that runs. Installing it gives installed users a diagnostic that needs neither the tray nor elevation, through one code path the sandbox tests. Rejected: a shortcut to `powershell.exe -File` the probe (the console closes before the user reads the zip path); running the probe as an in-process script block (it would sidestep an execution policy an organization set on purpose); a separate C# launcher (a second toolchain). |
 
 ## 3. Repository layout
 
@@ -88,9 +89,10 @@ DeadLoad/
   policy/     DeadLoad.admx, en-US/DeadLoad.adml (generated from the settings catalog)
   packaging/chocolatey/ deadload.nuspec, tools/chocolateyInstall.ps1, chocolateyUninstall.ps1, tasks/*.xml
   packaging/setup/      Invoke-AppDeployToolkit.ps1 (PSADT deployment script), DeadLoad-Setup.ps1 (EXE wrapper), Config/
+  packaging/diagnostic/ DeadLoad-Diagnostic.ps1 (diagnostic EXE wrapper, D41)
   packaging/shared/     DeadLoad.Install.psm1 (install steps both packages run)
   build/      Build.ps1 (tray build, ADMX generation, stage, sign, verify, pack, setup), New-DeadLoadAdmx.ps1,
-              DeadLoadSetup.psm1 and setup.lock.psd1 (setup EXE build and its pinned toolkit and ps2exe)
+              DeadLoadSetup.psm1 and setup.lock.psd1 (setup and diagnostic EXE build, pinned toolkit and ps2exe)
   tests/      *.Tests.ps1 (Pester 5+), TestHelpers.psm1, Invoke-Tests.ps1 (runs 5.1 and 7)
   measurements/raw/   gitignored probe output
 ```
@@ -104,6 +106,7 @@ Installed layout:
 %ProgramFiles%\DeadLoad\tray\DeadLoadTray.exe
 %ProgramFiles%\DeadLoad\policy\DeadLoad.admx, en-US\DeadLoad.adml
 %ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1   read-only probe; -Diagnostic writes the share-safe zip
+%ProgramFiles%\DeadLoad\tools\DeadLoad-Diagnostic.exe         the diagnostic EXE (D41), started by the Start menu entry "DeadLoad diagnostic"
 %ProgramData%\DeadLoad\  last-run.json  runs\<runId>.json  logs\deadload-YYYYMMDD.log
                          state\movebak.json   remembered MOVEBAK folders per SID (D27)
 %LOCALAPPDATA%\DeadLoad\ last-user-action.json  logs\   (tray / user-context actions)
@@ -476,10 +479,16 @@ Setup EXE `DeadLoad-<version>-Setup.exe` (D29, the primary package):
   Run value covers the next sign-in. PSADT's Start-ADTProcessAsUser needs SeTcbPrivilege (SYSTEM
   only) and Explorer's ShellExecute works only from the user's own process, so neither covers both
   SYSTEM and an elevated administrator.
-- Both packages create or repair the all-users Start menu shortcut `DeadLoad.lnk` (tray `--open`,
-  its icon), written under a temporary name and renamed into place; reparse points are refused.
-  Uninstall removes it. The Maintenance run repairs it too (D38).
+- Both packages create or repair the all-users Start menu shortcuts `DeadLoad.lnk` (tray `--open`,
+  its icon) and `DeadLoad diagnostic.lnk` (`tools\DeadLoad-Diagnostic.exe`, D41), written under a
+  temporary name and renamed into place; reparse points are refused. Uninstall removes both. The
+  Maintenance run repairs them too (D38).
 - The last install line states report-only, cleanup or off, and the source of that setting.
+
+Diagnostic EXE `DeadLoad-Diagnostic-<version>.exe` (D41): the signed probe inside a ps2exe console
+x64 EXE that runs `asInvoker`; it checks the probe's sha256 and that the probe and the EXE carry
+the same valid signer before running it as the user. A release asset for people without
+DeadLoad, and installed by both packages as `tools\DeadLoad-Diagnostic.exe`.
 
 Chocolatey package `deadload` (version = engine version): `chocolateyInstall.ps1` and
 `chocolateyUninstall.ps1` call the install module; parameters `/NoTray`, `/ReportOnly` (sets local

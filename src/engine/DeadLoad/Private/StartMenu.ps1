@@ -1,16 +1,20 @@
-function Repair-DLStartMenuShortcut
+function Repair-DLStartMenuEntry
 {
     <#
         .SYNOPSIS
-            D38: the Maintenance run keeps the all-users Start menu shortcut "DeadLoad" in repair
-            while DeadLoad is installed (InstallPath in HKLM\SOFTWARE\DeadLoad and the tray exe
-            present): recreated when missing or when its target, arguments or icon differ.
+            D38: keeps one all-users Start menu entry in repair while its exe is installed:
+            recreated when missing or when its target, arguments or icon differ.
 
         .DESCRIPTION
-            The same shortcut the installers write (Set-DLStartMenuShortcut in
-            packaging\shared\DeadLoad.Install.psm1, which the engine does not ship with): the tray
-            exe with --open, its icon, the tray folder as working directory. Product upkeep, not
-            cleanup: the caller runs it in report-only mode too, never under -WhatIf.
+            The same shortcuts the installers write (Set-DLStartMenuShortcut and
+            Get-DLStartMenuEntry in packaging\shared\DeadLoad.Install.psm1, which the engine
+            does not ship with):
+              DeadLoad             tray\DeadLoadTray.exe --open, the tray folder as working
+                                   directory;
+              DeadLoad diagnostic  tools\DeadLoad-Diagnostic.exe (D41, asInvoker: it runs as
+                                   the signed-in user with no elevation prompt), the tools
+                                   folder as working directory;
+            each with its exe's icon.
 
             The all-users Start menu is writable only by administrators and SYSTEM, so no
             user-writable path is involved; a folder or shortcut that is a reparse point is
@@ -22,15 +26,27 @@ function Repair-DLStartMenuShortcut
     #>
     param
     (
-        [string]$InstallPath = [string](Get-DLRegistryKeyValues -Root Local)['InstallPath'],
-        [string]$Path = (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'DeadLoad.lnk')
+        [Parameter(Mandatory)] [ValidateSet('DeadLoad', 'Diagnostic')] [string]$Entry,
+        [string]$InstallPath,
+        [Parameter(Mandatory)] [string]$Path
     )
 
     if (-not $InstallPath) { return 'NotInstalled' }
-    $trayFolder = Join-Path $InstallPath 'tray'
-    $exe = Join-Path $trayFolder 'DeadLoadTray.exe'
+    if ($Entry -eq 'Diagnostic')
+    {
+        $workingDirectory = Join-Path $InstallPath 'tools'
+        $exe = Join-Path $workingDirectory 'DeadLoad-Diagnostic.exe'
+        $arguments = ''
+        $description = 'Create a DeadLoad diagnostic: a zip for support that holds no names. No administrator rights needed.'
+    }
+    else
+    {
+        $workingDirectory = Join-Path $InstallPath 'tray'
+        $exe = Join-Path $workingDirectory 'DeadLoadTray.exe'
+        $arguments = '--open'
+        $description = 'Open DeadLoad: free space, cleanup reports and settings.'
+    }
     if (-not [System.IO.File]::Exists($exe)) { return 'NotInstalled' }
-    $arguments = '--open'
     $icon = '{0},0' -f $exe
     $folder = Split-Path -Path $Path -Parent
     if (-not [System.IO.Directory]::Exists($folder)) { throw ('{0} does not exist.' -f $folder) }
@@ -59,8 +75,8 @@ function Repair-DLStartMenuShortcut
             $link.TargetPath = $exe
             $link.Arguments = $arguments
             $link.IconLocation = $icon
-            $link.WorkingDirectory = $trayFolder
-            $link.Description = 'Open DeadLoad: free space, cleanup reports and settings.'
+            $link.WorkingDirectory = $workingDirectory
+            $link.Description = $description
             $link.Save()
             [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($link)
             # [NullString]: PowerShell would pass $null as an empty path, which Replace refuses.
@@ -77,4 +93,33 @@ function Repair-DLStartMenuShortcut
     {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
     }
+}
+
+function Repair-DLStartMenuShortcut
+{
+    <#
+        .SYNOPSIS
+            D38: the Maintenance run keeps both all-users Start menu entries, "DeadLoad" and
+            "DeadLoad diagnostic", in repair while DeadLoad is installed (InstallPath in
+            HKLM\SOFTWARE\DeadLoad and the entry's exe present). Product upkeep, not cleanup: the
+            caller runs it in report-only mode too, never under -WhatIf.
+
+        .OUTPUTS
+            One line for the run log, e.g. "DeadLoad Current; DeadLoad diagnostic Created". An
+            entry that cannot be repaired is reported as "failed (<reason>)" without stopping the
+            other.
+    #>
+    param
+    (
+        [string]$InstallPath = [string](Get-DLRegistryKeyValues -Root Local)['InstallPath'],
+        [string]$Folder = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)
+    )
+
+    $parts = foreach ($entry in @(@('DeadLoad', 'DeadLoad.lnk'), @('Diagnostic', 'DeadLoad diagnostic.lnk')))
+    {
+        $label = [System.IO.Path]::GetFileNameWithoutExtension($entry[1])
+        try { '{0} {1}' -f $label, (Repair-DLStartMenuEntry -Entry $entry[0] -InstallPath $InstallPath -Path (Join-Path $Folder $entry[1])) }
+        catch { '{0} failed ({1})' -f $label, $_.Exception.Message }
+    }
+    return ($parts -join '; ')
 }

@@ -635,4 +635,20 @@ Describe 'Build.ps1 -Release' {
         }
         finally { Remove-DLSandbox -Sandbox $sandbox }
     }
+
+    It 'refuses -AllowUnsignedDiagnostic: a released diagnostic must check its signer' {
+        $sandbox = New-DLSandbox
+        try
+        {
+            $out = Join-Path $sandbox.Root 'out'
+            $hostExe = (Get-Process -Id $PID).Path
+            $build = Join-Path $script:RepoRoot 'build\Build.ps1'
+            $ErrorActionPreference = 'Continue'
+            $output = & $hostExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $build -Release -AllowUnsignedDiagnostic -NoSign -OutputPath $out 2>&1
+            $LASTEXITCODE | Should -Not -Be 0
+            (($output | Out-String) -replace '\s+', '') | Should -Match '-AllowUnsignedDiagnostic:areleaseddiagnosticmustcheckitssigner'
+            [System.IO.Directory]::Exists((Join-Path $out 'stage')) | Should -BeFalse
+        }
+        finally { Remove-DLSandbox -Sandbox $sandbox }
+    }
 }

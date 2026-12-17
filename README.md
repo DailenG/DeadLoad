@@ -93,8 +93,9 @@ machine first. Windows asks for administrator rights; the setup then asks whethe
 in **report-only** mode (recommended: it measures and reports, and deletes nothing) or cleans up on
 its schedule, installs, and adds DeadLoad to Apps and features. DeadLoad then appears in the
 notification area and its window opens; open it any time from the Start menu entry "DeadLoad".
-The installer's last line says whether DeadLoad is in report-only mode or cleans up on its
-schedule.
+From 0.3.0 the Start menu also has "DeadLoad diagnostic", which creates a diagnostic zip for
+support without administrator rights ([Send feedback](#send-feedback)). The installer's last line
+says whether DeadLoad is in report-only mode or cleans up on its schedule.
 
 For RMM tools, Intune (Win32 app) or scripts, run it silently; it returns an exit code:
 
@@ -172,18 +173,20 @@ rights, makes no network connection, and is share-safe: it records folder types,
 and settings, never your computer name, user name, or drawing, model, project or journal file
 names.
 
-1. Download [Measure-AutodeskFootprint.ps1](https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1)
-   from the latest release (from 0.2.0 on; the [Releases page](https://github.com/DailenG/DeadLoad/releases)
-   lists every version). Installed copies have it in `%ProgramFiles%\DeadLoad\tools`.
-2. From the folder holding it, run:
-
-   ```
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic
-   ```
-
-3. It writes `DeadLoad-diagnostic-<date>.zip` to your Desktop, with a `README.txt` listing what
-   is inside. Attach it to an [AutoCAD / Civil 3D feedback](https://github.com/DailenG/DeadLoad/issues/new/choose)
+1. Download `DeadLoad-Diagnostic-<version>.exe` from the
+   [latest release](https://github.com/DailenG/DeadLoad/releases/latest) (from 0.3.0 on) and
+   double-click it. With DeadLoad installed, open **DeadLoad diagnostic** from the Start menu
+   instead. No administrator rights are needed; it checks its own signature before it runs.
+2. It takes about two minutes, then writes `DeadLoad-diagnostic-<date>.zip` to your Desktop (or
+   Downloads), shows you the file, and says what to do with it. A `README.txt` inside lists what
+   it contains.
+3. Attach the zip to an [AutoCAD / Civil 3D feedback](https://github.com/DailenG/DeadLoad/issues/new/choose)
    issue, or send it to whoever deployed DeadLoad for you.
+
+Prefer a script? Download [Measure-AutodeskFootprint.ps1](https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1)
+(every release from 0.2.0 on; installed copies have it in `%ProgramFiles%\DeadLoad\tools`) and,
+from the folder holding it, run
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic`.
 
 With DeadLoad installed, the tray's "Collect my logs for support" adds the same diagnostic to
 its zip. Bugs and ideas: [open an issue](https://github.com/DailenG/DeadLoad/issues/new/choose).

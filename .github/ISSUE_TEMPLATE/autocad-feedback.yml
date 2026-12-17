@@ -11,16 +11,19 @@ body:
 
         **How to make the diagnostic zip**
 
-        1. Download the probe from the latest release: https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1
-           (published from 0.2.0 on; every version is on https://github.com/DailenG/DeadLoad/releases).
-           If DeadLoad is installed, it is already at `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`.
-        2. From the folder holding it, run as your normal user:
+        1. Download `DeadLoad-Diagnostic-<version>.exe` from the latest release
+           (https://github.com/DailenG/DeadLoad/releases/latest, from 0.3.0 on) and double-click it.
+           If DeadLoad is installed, open **DeadLoad diagnostic** from the Start menu instead.
+        2. After about two minutes it writes `DeadLoad-diagnostic-<date>-<time>.zip` to your Desktop (or
+           Downloads) and shows you the file.
 
-           ```
-           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic
-           ```
+        Before 0.3.0, or if you prefer a script: download
+        https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1 and, from
+        the folder holding it, run as your normal user:
 
-        3. It writes `DeadLoad-diagnostic-<date>-<time>.zip` to your Desktop and prints its path.
+        ```
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic
+        ```
 
         **Privacy:** the zip is share-safe. It holds no computer, domain or user names, no SIDs or IP addresses
         and no drawing, model, project or journal file names or project folder names: only tokenized paths,

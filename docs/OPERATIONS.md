@@ -6,7 +6,7 @@ rationale: [ARCHITECTURE.md](ARCHITECTURE.md) sections 10 to 13. Requirements: P
 ## 1. Build
 
 ```powershell
-pwsh -NoProfile -File build\Build.ps1 [-Configuration Release] [-OutputPath out] [-NoSign] [-SkipTray] [-StageOnly]
+pwsh -NoProfile -File build\Build.ps1 [-Configuration Release] [-OutputPath out] [-NoSign] [-SkipTray] [-StageOnly] [-AllowUnsignedDiagnostic]
 ```
 
 | Step | What happens |
@@ -16,13 +16,14 @@ pwsh -NoProfile -File build\Build.ps1 [-Configuration Release] [-OutputPath out]
 | Stage | `out\stage\engine\DeadLoad\`, `engine\Start-DeadLoad.ps1`, `engine\Invoke-DeadLoadUserAction.ps1`, `tray\DeadLoadTray.exe` (+ `.config`, any `.dll`), `policy\`, `tools\Measure-AutodeskFootprint.ps1`. An entry script that does not exist yet is a warning and is named in the summary. `-StageOnly` stops here. |
 | Pack copy | `out\pack` = the nuspec, `packaging\chocolatey\tools\`, `packaging\shared\DeadLoad.Install.psm1` and the stage as `tools\payload\`. A `<name>.exe.ignore` marker is written beside every exe so Chocolatey does not put the tray on PATH. The repository is never modified. |
 | Sign | Every `.ps1`, `.psm1`, `.psd1`, `.exe` and `.dll` under `out\pack\tools` (payload and Chocolatey scripts) is signed, then verified twice; see section 8. |
+| Diagnostic | `build\DeadLoadSetup.psm1` puts the probe as signed in the package (with its sha256) into `packaging\diagnostic\DeadLoad-Diagnostic.ps1` and compiles `out\DeadLoad-Diagnostic-<version>.exe` with the same pinned ps2exe, then signs and verifies it and checks its version resource, `asInvoker` manifest and x64 image. The EXE is added to the payload as `tools\DeadLoad-Diagnostic.exe` (with its `.exe.ignore` marker) before the Chocolatey package and the setup are made. Unsigned, it refuses to run (section 10); `-AllowUnsignedDiagnostic` builds one that runs unsigned for test machines (refused with `-Release`). |
 | Pack | `choco pack` into `out\` when `choco` is on PATH. |
 | Setup | `build\DeadLoadSetup.psm1` stages the PSAppDeployToolkit package (`packaging\setup`, the pinned toolkit, the signed payload and install module), zips it into the wrapper `packaging\setup\DeadLoad-Setup.ps1`, compiles `out\DeadLoad-<version>-Setup.exe` with ps2exe, signs and verifies it, and checks its version resource, `requireAdministrator` manifest and x64 image. Pins (toolkit and ps2exe versions and sha256) are in `build\setup.lock.psd1`; both are downloaded into `build\cache` (or `DEADLOAD_BUILD_CACHE`) on the first build, which needs the network. |
 
 The nuspec version must equal `ModuleVersion` in `src\engine\DeadLoad\DeadLoad.psd1`; the build
 refuses a mismatch (bump both together). The build ends with a summary line (version, signed
 yes/no, file count, package path) and returns the same facts as an object, including `Setup`, the
-setup EXE path.
+setup EXE path, and `Diagnostic`, the diagnostic EXE path.
 
 ## 2. Install
 
@@ -94,10 +95,11 @@ No step restarts the machine or interrupts a signed-in user.
 Afterwards the tray starts for the signed-in user, without administrator rights: double-clicking
 the setup also opens the DeadLoad window; RMM, Intune, script and Chocolatey installs start the
 icon only. If nobody is signed in, the tray starts at the next sign-in. `-NoTray` / `/NoTray`
-prevents both. The all-users Start menu entry "DeadLoad" (opens the window) is created or
-repaired. The last line, in the console, the Chocolatey output and the PSADT log, states whether
-DeadLoad runs in report-only mode or cleans up on its schedule, and whether Group Policy decides
-it.
+prevents both. The all-users Start menu entries "DeadLoad" (opens the window) and "DeadLoad
+diagnostic" (creates a diagnostic zip as the signed-in user, without an elevation prompt; section
+10) are created or repaired. The last line, in the console, the Chocolatey output and the PSADT
+log, states whether DeadLoad runs in report-only mode or cleans up on its schedule, and whether
+Group Policy decides it.
 
 ## 3. Parameters and exit codes
 
@@ -142,7 +144,8 @@ The same install steps run again: the payload is swapped in, the ACL and registr
 re-applied and the tasks replaced from the effective schedule. Reports, logs and local settings
 (report-only included, unless `-ReportOnly` is passed) are kept. A silent upgrade never stops a
 running tray; an interactive one closes it and starts it again with the window. The Start menu
-entry is repaired, and the weekly Maintenance run also puts it back if it was removed.
+entries are repaired, and the weekly Maintenance run also puts them back if they were removed or
+changed (its log says `Start menu shortcut: DeadLoad <state>; DeadLoad diagnostic <state>`).
 
 ## 5. Uninstall
 
@@ -154,7 +157,7 @@ choco uninstall deadload -y [--params "'/PurgeData'"]
 ```
 
 Removes the three tasks and the `\DeadLoad\` task folder (through the installed module), the
-tray Run value, the event source, the Apps and features entry, the Start menu entry and
+tray Run value, the event source, the Apps and features entry, both Start menu entries and
 `%ProgramFiles%\DeadLoad`.
 `HKLM\SOFTWARE\DeadLoad` loses `Version` and `InstallPath`; the key goes only when nothing else is
 in it, or with purge. `%ProgramData%\DeadLoad` (reports and logs) is kept unless purge.
@@ -255,6 +258,9 @@ signed engine refuses to run when a file changed after signing (event 3003).
   engine still refuses a signed module whose data files were changed (event 3003).
 - Verify a built package by hand from PowerShell (not Git Bash, which mangles signtool flags):
   `Get-ChildItem out\pack\tools -Recurse -Include *.ps1,*.psm1,*.psd1,*.exe,*.dll | Get-AuthenticodeSignature`.
+- The diagnostic EXE checks signatures itself at run time (section 10): a signed EXE runs its
+  probe only when both carry the same valid signer. An unsigned build therefore makes a
+  diagnostic EXE that refuses to run, unless built with `-AllowUnsignedDiagnostic`.
 
 ## 9. Install test procedure (disposable VM only)
 
@@ -270,7 +276,13 @@ new one) and runs steps 2 to 10 there: the legacy MSI goes in through a Chocolat
 deployments commonly did, then DeadLoad, with a throwaway standard user. It then covers the setup
 EXE: silent install with `-ReportOnly 1`, upgrade with the tray running, repair, uninstall through
 the Apps and features quiet command, reinstall with `-ReportOnly 0` and purge, and a Chocolatey
-install upgraded by the setup. Without `-LegacyMsi` step 2 uses a stand-in folder. Results land in
+install upgraded by the setup. Every install, repair and Maintenance run checks both Start menu
+entries, and every uninstall their removal. After the upgrade the standard user runs the
+diagnostic EXE copied to their Downloads with a `Zone.Identifier` stream `ZoneId=3` (as a browser
+download; started directly, so SmartScreen's prompt is not part of the run), the "DeadLoad
+diagnostic" Start menu entry, and, with `-NoSign`, a strict copy built without
+`-AllowUnsignedDiagnostic` that must refuse (with `-NoSign` the upgrade build uses that switch so
+its diagnostic runs). Without `-LegacyMsi` step 2 uses a stand-in folder. Results land in
 `out\sandbox\<stamp>\out\summary.txt` and `results.json`. Not covered there: the setup's dialogs,
 the tray's icon, menu and notifications, and opening the templates in `gpedit.msc`. Those stay
 manual.
@@ -314,6 +326,38 @@ manual.
 
 ## 10. Diagnostic for users
 
+**Without DeadLoad**: download `DeadLoad-Diagnostic-<version>.exe` from the latest release
+(`https://github.com/DailenG/DeadLoad/releases/latest`) and double-click it. No administrator rights
+and no PowerShell command are needed. It shows what it does, takes about two minutes, says where
+the zip is (the Desktop, or Downloads when there is no Desktop folder), opens that folder with the
+zip selected and waits for Enter. It changes nothing on the computer and sends nothing.
+`DeadLoad-Diagnostic-<version>.exe -Destination <folder>` saves the zip elsewhere. From a script,
+start it without redirecting its input, or give it an empty one (`< NUL` in cmd): like every
+ps2exe program (the setup EXE too) it reads a redirected standard input to its end before it
+starts, so an input pipe nobody closes keeps it waiting.
+**With DeadLoad installed**: Start menu > **DeadLoad diagnostic** runs the same EXE
+(`%ProgramFiles%\DeadLoad\tools\DeadLoad-Diagnostic.exe`) as the signed-in user, without an
+elevation prompt.
+
+How the EXE protects the user (ARCHITECTURE D41): it writes the signed probe into a new folder in
+the user's own `%TEMP%`, keeps it open so it cannot change, and runs it only when its sha256 is the
+one recorded at build time and the probe and the EXE carry the same valid signer. Otherwise it
+prints `Refused: ...` and runs nothing. It always deletes its folder. Exit codes:
+
+| Diagnostic exit code | Meaning |
+|---|---|
+| 0 | The zip was written |
+| 1 | The diagnostic failed (nothing was changed) |
+| 2 | Refused: the probe changed (checksum) or the signatures do not match or are not valid |
+| 87 | Unknown argument, or the `-Destination` folder does not exist |
+| 69001 | The probe could not be written to `%TEMP%` |
+
+It runs the probe with Windows PowerShell and `-ExecutionPolicy Bypass`. A machine or user
+execution policy set by Group Policy overrides that: under `AllSigned` the probe runs only when
+the release's signer certificate is in Trusted Publishers (section 8), like the rest of DeadLoad.
+SmartScreen may show "Windows protected your PC" for a newly published release until the signer
+has reputation; the publisher shown there is the release's signer.
+
 `tools\Measure-AutodeskFootprint.ps1 -Diagnostic` collects a share-safe picture of a user's
 Autodesk disk footprint: folder sizes, file counts, ages and file-type counts for the user's
 Revit, AutoCAD and Civil 3D folders and the machine-wide Autodesk locations it can read,
@@ -331,11 +375,12 @@ means: no computer, domain or user name, no SID, no file names, paths tokenized
 Windows structure (projects, hubs, models, people) replaced by `{h:xxxxxxxx}`, an HMAC with a key
 made up for that run and discarded. README.txt explains this to the user.
 
-- **A user runs it** from the folder holding the script (download
+- **The script itself**, for administrators and RMM scripts (the EXE above runs this): from the
+  folder holding it (download
   `https://github.com/DailenG/DeadLoad/releases/latest/download/Measure-AutodeskFootprint.ps1`,
-  the copy attached to the latest release from 0.2.0 on, or use the installed copy):
+  the copy attached to every release from 0.2.0 on, or use the installed copy):
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic`.
-  They attach the zip to the "AutoCAD / Civil 3D feedback" issue form or email it to whoever
+  Users attach the zip to the "AutoCAD / Civil 3D feedback" issue form or email it to whoever
   deployed DeadLoad.
 - **Installed copy**: `%ProgramFiles%\DeadLoad\tools\Measure-AutodeskFootprint.ps1`, signed with
   the rest of the package.
