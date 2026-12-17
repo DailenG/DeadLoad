@@ -15,6 +15,27 @@ All notable changes to DeadLoad are recorded here. The format follows
 - Start menu entry "DeadLoad diagnostic", created, repaired and removed together with "DeadLoad".
 - Every release includes a winget manifest for the setup EXE (`winget install DeadLoad.DeadLoad`
   once it is accepted into the winget catalog).
+- The first time you open the DeadLoad window, a welcome card explains what DeadLoad does, shows
+  which mode it is in and why, and offers "Switch to Clean".
+- "This computer" shows the mode and where it comes from, the next maintenance and disk check,
+  free space against the disk pressure floor, and the last run.
+- A "Help and feedback" menu in the tray, with the same links on the About page, opens the bug,
+  feature and question forms, the security policy, the website and the release notes.
+- The Group Policy setting "Allow changing settings in the DeadLoad window"
+  (`Tray\AllowChangeSettings`) makes the Settings page read-only; the PowerShell cmdlets keep
+  working for administrators.
+
+### Changed
+
+- In report-only mode, users can still clean their own temp files and the files they review in
+  the window; report-only applies to the scheduled cleanup. Set `Tray\AllowCleanTemp` to 0 to
+  turn that off.
+- Report-only mode now shows in the tray icon's tooltip and in every notification, and
+  report-only runs say what a cleanup would have removed instead of "Freed nothing".
+
+### Fixed
+
+- Messages no longer say "your administrator" on PCs without Group Policy.
 
 ## [0.2.0] - 2026-12-08
 
