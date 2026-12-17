@@ -15,6 +15,8 @@ namespace DeadLoad.Tray
     {
         public DateTime? LastLowDiskNotificationUtc;
         public string LastSeenEndTime;
+        /// <summary>The post-install notice was shown to this user (once).</summary>
+        public bool FirstRunNoticeShown;
 
         private readonly string path;
 
@@ -43,6 +45,10 @@ namespace DeadLoad.Tray
                 {
                     state.LastSeenEndTime = (string)value;
                 }
+                if (json.TryGetValue("FirstRunNoticeShown", out value) && value is bool)
+                {
+                    state.FirstRunNoticeShown = (bool)value;
+                }
             }
             catch (Exception)
             {
@@ -60,6 +66,7 @@ namespace DeadLoad.Tray
                     { "SchemaVersion", 1 },
                     { "LastLowDiskNotificationUtc", LastLowDiskNotificationUtc.HasValue ? LastLowDiskNotificationUtc.Value.ToString("o", CultureInfo.InvariantCulture) : null },
                     { "LastSeenEndTime", LastSeenEndTime },
+                    { "FirstRunNoticeShown", FirstRunNoticeShown },
                 };
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 // Write then replace so a crash mid-write never leaves a half file behind.

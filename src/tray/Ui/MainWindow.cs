@@ -259,6 +259,8 @@ namespace DeadLoad.Tray.Ui
         private int dpi;
         private ThemeMode mode;
         private bool subscribed;
+        private ConfigurationSnapshot configuration;
+        private bool configurationLoading;
 
         public MainWindow(IWindowBackend backend, int? fixedDpi)
         {
@@ -290,7 +292,46 @@ namespace DeadLoad.Tray.Ui
             {
                 SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
                 subscribed = true;
+                LoadConfiguration();
             }
+        }
+
+        /// <summary>
+        /// The effective configuration (the Configuration action), shared by the pages: the
+        /// Settings editor, "This computer" and the first-run card. Null until it is read.
+        /// </summary>
+        public ConfigurationSnapshot Configuration { get { return configuration; } }
+
+        /// <summary>Raised when a fresh configuration arrives (window open, after a save).</summary>
+        public event EventHandler ConfigurationChanged;
+
+        /// <summary>Shares a configuration the Settings page (or the render harness) has read.</summary>
+        public void PublishConfiguration(ConfigurationSnapshot snapshot)
+        {
+            configuration = snapshot;
+            if (ConfigurationChanged != null) { ConfigurationChanged(this, EventArgs.Empty); }
+        }
+
+        /// <summary>Reads the configuration in the user's own context (no elevation, no network).</summary>
+        public async void LoadConfiguration()
+        {
+            if (sample || configurationLoading) { return; }
+            configurationLoading = true;
+            ConfigurationSnapshot snapshot = null;
+            try
+            {
+                UserActionResult result = await backend.ConfigurationAsync();
+                if (!string.IsNullOrEmpty(result.Path) && !result.Is("Failed")) { snapshot = backend.LoadConfiguration(result.Path); }
+            }
+            catch (Exception)
+            {
+                // The pages fall back to the registry mode and the last run report.
+            }
+            finally
+            {
+                configurationLoading = false;
+            }
+            if (!IsDisposed && snapshot != null) { PublishConfiguration(snapshot); }
         }
 
         public CleanupPage Cleanup { get { return (CleanupPage)pages[PageId.Cleanup]; } }
@@ -298,6 +339,11 @@ namespace DeadLoad.Tray.Ui
         public DetailsPage Details { get { return (DetailsPage)pages[PageId.Details]; } }
 
         public SettingsPage SettingsView { get { return (SettingsPage)pages[PageId.Settings]; } }
+
+        internal Page PageOf(PageId id)
+        {
+            return pages[id];
+        }
 
         /// <summary>The client area parts (rail, page with footer), for the render harness.</summary>
         public Control[] ClientParts { get { return new Control[] { rail, right }; } }

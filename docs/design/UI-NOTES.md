@@ -23,6 +23,8 @@ draws, the known limits and the QA checklist with its results.
 | `src/tray/Ui/ConfirmDialog.cs`, `ConfirmCleanDialog.cs` | The confirmation dialog, and the one before a cleanup built on it. |
 | `src/tray/Ui/Models.cs`, `SettingsModel.cs`, `Backend.cs` | Readers of `analysis.json`, `last-cleanup.json`, `configuration.json`, the ApplySettings result and the run history; the window's mirror of the catalog checks; the live backend (user actions, reports, the on-demand task, the elevated Save). |
 | `src/tray/SettingsSaver.cs` | The only elevation in the tray: `ShellExecuteEx` "runas" of `-Action ApplySettings` (contract section 11). |
+| `src/tray/MachineStatus.cs` | The mode of the scheduled runs with its source (registry or the configuration snapshot), the schedule and pressure arithmetic, and the sentences of "This computer". |
+| `src/tray/UserPreferences.cs` | The user's own `HKCU\SOFTWARE\DeadLoad\Tray` values (first-run card dismissed) and the help and feedback links. |
 | `src/tray/Ui/RenderHarness.cs`, `src/tray/Samples/*.json` | The hidden `--render-samples <outdir>` switch, its sample backend, the embedded samples. |
 | `src/engine/Invoke-DeadLoadUserAction.ps1` | `-Action Configuration` (contract section 10) and `-Action ApplySettings` (section 11); the window's list of changeable settings is `src/engine/DeadLoad/Private/WindowSettings.ps1`. |
 
@@ -77,8 +79,8 @@ window implementation choices, not entries in the ARCHITECTURE decision register
   shows and hides the items, Up and Down move between rows. Routine rows with items start checked,
   Review rows unchecked; a row with nothing to clean shows a disabled box and "Nothing to clean here
   right now."; an unavailable row (Restricted, machine-wide, not deleting) has a lock in the
-  checkbox column and no checkbox, with "Managed by your administrator; not cleaned from here." for
-  Restricted and the engine's `unavailableText` otherwise. Order: offered rows with items (Routine,
+  checkbox column and no checkbox, with "Only the scheduled maintenance cleans this; not cleaned from
+  here." for Restricted (UI-41) and the engine's `unavailableText` otherwise. Order: offered rows with items (Routine,
   then Review), then empty offered rows, then unavailable rows. Only checked, offered ids are sent
   to Clean; an id outside `[A-Za-z0-9._-]` is refused before any process starts.
 - **UI-20. Review and Clean.** "Review Cleanup" is the only way to the Clean button and is disabled with
@@ -97,11 +99,12 @@ window implementation choices, not entries in the ARCHITECTURE decision register
   reasons show the engine's `reasonText`.
 - **UI-24. Refusals and errors.** A refusal shows "Nothing was deleted." with the engine's reason (its
   "Nothing was deleted:" lead-in removed) and offers Analyze Again. A failure shows the message and
-  stderr under "Technical details". Disabled (policy or engine off) shows "Cleanup is turned off
-  by your administrator." and no Analyze button; the window re-reads `Tray.AllowCleanTemp` each
+  stderr under "Technical details". Disabled (policy or engine off) names the real source
+  ("Cleaning your own files is turned off by Group Policy." or "... in this computer's settings.",
+  or "DeadLoad is turned off on this computer.", UI-41) and shows no Analyze button; the window re-reads `Tray.AllowCleanTemp` each
   time Cleanup is shown and before Analyze and Clean (the script re-checks it anyway).
-- **UI-25. This computer.** Last machine maintenance from `last-run.json` (result, time, recovered,
-  skipped) and "Request a cleanup" when `Tray.AllowRequestCleanup` allows it. It shares the tray's
+- **UI-25. This computer.** Status of the machine (UI-39) and "Request a cleanup" when
+  `Tray.AllowRequestCleanup` allows it. It shares the tray's
   requested-run watch (30 s polls for up to 90 minutes); the card updates when the new report
   lands, and the tray still shows its "Cleanup finished" notification.
 - **UI-26. Configuration.** The Settings page runs `-Action Configuration`. The trace has 315 rows on a
@@ -115,7 +118,7 @@ window implementation choices, not entries in the ARCHITECTURE decision register
   and the user's last cleanup (deleted and skipped items), each with "Show raw report". History
   reads the newest 200 files of `%ProgramData%\DeadLoad\runs` and of `%LOCALAPPDATA%\DeadLoad\runs`
   plus `last-cleanup.json`, off the UI thread; unreadable files are counted and named as such.
-- **UI-28. About.** Icon, name, version (assembly, and the engine's `ModuleVersion` read from the
+- **UI-28. About.** (UI-42 adds the help and feedback links.) Icon, name, version (assembly, and the engine's `ModuleVersion` read from the
   installed manifest), the design system's short description, the license (MIT, no warranty) with
   the copyright line, the Autodesk trademark and no-affiliation notice, the repository link
   (opened in the browser only on click) and "No telemetry is collected." Verified: a search of
@@ -171,6 +174,56 @@ window implementation choices, not entries in the ARCHITECTURE decision register
   that was not, with its reason, which also appears under the field; unsaved edits stay, saved ones
   clear, and the configuration is read again. A canceled prompt is "Not saved" with every edit kept.
   Closing the window while it saves only hides it (UI-11).
+- **UI-38. First-run card.** The Cleanup page starts with "Welcome to DeadLoad" until the user
+  dismisses it (`HKCU\SOFTWARE\DeadLoad\Tray` `FirstRunDismissed` = 1; per user, never
+  machine-wide): what DeadLoad does and never touches, the current mode with its source, and what
+  the mode means. Report only or off, with the mode changeable: "Switch to Clean" (primary) runs
+  the Settings page's save with only `General\ReportOnly` = 0 (and `General\Enabled` = 1 when off):
+  one approval prompt, event 1004, the outcome in the card (switched, refused with the reason,
+  canceled), then the window reads the configuration again. "Keep Report Only" (or "Keep It Off",
+  or "Got It") dismisses. Policy sets the mode: a lock notice "The mode is locked. Group Policy
+  sets the mode on this computer, so it can be changed only in the policy." and only "Got It".
+  `Tray.AllowChangeSettings` 0: "The mode cannot be changed here." with the source and the
+  cmdlet. Tab order: Switch, then the dismiss button; nothing is the default button. The tray
+  shows "DeadLoad is set up" once per user (tray-state.json) until the card is dismissed; a click
+  opens Cleanup. Renders `status\first-run-01` to `-07`.
+- **UI-39. This computer (FR-15).** The card on Cleanup lists Mode (name and source), Next
+  maintenance (from the effective `Schedule\MaintenanceDays` and `MaintenanceTime`, "today",
+  "tomorrow" or the weekday and date, "; it will only measure." in report-only), Disk check (daily
+  time and low-disk events), Free space against the pressure floor and target (the engine's
+  larger-of rule; below the floor it says what the disk check does, or only measures), and Last
+  run (mode name, time, result, then what it freed or, report-only, what a cleanup would remove).
+  The window reads the configuration once per open with `-Action Configuration` (user context; no
+  new privileged read, no network) and shares it with Settings; until then the mode comes from
+  the registry (machine policy, local, default, as the engine resolves it) and the floor from
+  `last-run.json`. Render `status\status-01`.
+- **UI-40. Report-only everywhere (issue 5).** The tooltip's first line is "DeadLoad (report only)"
+  or "DeadLoad (off)"; within NotifyIcon's 63 characters the last line drops its "today" or "3 days
+  ago" before anything is cut. Every notification gets "Report-only mode: the scheduled cleanup
+  deletes nothing." unless its text says report-only already. A report-only machine run is never
+  "Freed nothing" or "0 bytes": the completion notification, "This computer", Details ("Would
+  recover (measured)", per category "Measured" and "Would recover") and History (Result "Measured",
+  Recovered "~2.3 GB" with a caption saying "~" marks what a cleanup would have freed) say what a cleanup would have removed
+  (`Totals.CandidateBytes`, `Categories[].CandidateBytes`). The user's own Clean is not blocked by
+  machine report-only (ARCHITECTURE D39): Results say so in a notice instead of disabling Review.
+  "Clean my temp files" with nothing old enough says "No temp files were old enough to remove."
+  Renders `status\status-02` to `-04`, `status\tray-02-texts-*` and `tray-text-*.txt`.
+- **UI-41. Source-aware copy.** No window, tray or user-action text says "your administrator". A
+  value Group Policy sets reads "set by Group Policy" / "turned off by Group Policy"; a local value
+  "set in this computer's settings" / "turned off in this computer's settings"; a default "the
+  default". "Administrator approval" (the UAC prompt) stays: that is what Windows asks for.
+- **UI-42. Help and feedback.** The tray menu has a "Help and feedback" submenu after "View last
+  report": Report a problem, Suggest a feature, Ask a question (the GitHub issue forms
+  `bug-report.yml`, `feature-request.yml`, `question.yml`), Report a security issue (the security
+  policy, private reporting), a separator, DeadLoad website, Release notes. The About page lists
+  the same links in a "Help and feedback" card, each a keyboard-reachable link (Tab, Enter) with
+  the destination in its accessible description. Every link opens in the browser only on click
+  (UI-28 still holds: DeadLoad makes no network call of its own). The user guide link comes with
+  the guide. Renders `status\tray-01-menu-help-*` and `status\status-05-about-help-*`.
+- **UI-43. Read-only editor.** `Tray.AllowChangeSettings` 0 (ARCHITECTURE D40): the Settings page
+  says "Changing settings in this window is turned off by Group Policy." (or "in this computer's
+  settings"), every field is locked with that reason, the fixed Save bar is gone, and the Mode
+  options are unavailable with the same reason. Render `status\settings-09-changes-forbidden-*`.
 - **UI-37. Sample mode.** In the render harness Save never elevates ("Sample data: nothing is
   saved."); the harness shows the edited, invalid, confirmation, saved and canceled states from
   `configuration.json` and `apply-settings-result.json` (both marked as samples).
@@ -293,7 +346,12 @@ message on Temporary files) and "empty" (no items). The Settings editor's states
 `<outdir>\settings\` (light, dark and the high contrast path): as read (report-only notice, the
 maintenance time, pressure floor and installation files set by policy), edited with invalid values,
 the MOVEBAK confirmation, a partly refused Save, a canceled approval, the full table, and the
-760 px window. The renders are in `out/ui-render/` (`out/` is not committed).
+760 px window. Issues 5 and 15 add `<outdir>\status\` (light, dark and the high contrast path): the first-run card in
+every state, "This computer" with a report-only run below the pressure floor, the results notice,
+Details and History of that run, the About page's help links, the read-only editor, the tray menu
+with Help and feedback open, and a sheet of every tooltip and notification text in report-only
+mode (Windows draws the real tooltip and balloons; the same strings are in `tray-text-*.txt`). The
+renders are in `out/ui-render/` (`out/` is not committed).
 
 ## 5. Known limits
 
@@ -359,6 +417,7 @@ the implementation, not by running it interactively.
 - [x] Settings editor (2026-12-07): every field shows its value and source; policy-set fields locked with the reason (maintenance time, pressure floor, installation files in the sample); report-only notice at the top pointing to Mode; invalid values marked with a message and Save off; the MOVEBAK confirmation quotes the description with Cancel focused; partly refused and canceled saves explained; light, dark, the high contrast path, 760 px (render `settings\settings-01` to `-07`).
 - [x] `tests/ApplySettings.Tests.ps1`, `tests/UserAction.Tests.ps1`, `tests/Settings.Tests.ps1`: 112 passed on Windows PowerShell 5.1 and on PowerShell 7 (2026-12-07).
 - [x] Windows Sandbox acceptance with an unsigned build (2026-12-07): 177 checks, 169 passed; the 8 failures are the unsigned build's signature checks (and the AllSigned step, which needs a signing certificate). The `WindowSettings` step (9 checks: allowlist, policy and invalid rejections, registry, event 1004 per change, the Maintenance trigger moved at once and reset back, the result file's ACL) and the standard user's refused ApplySettings pass.
+- [x] Issues 5 and 15 (2026-12-17): first-run card (report-only, clean, locked by policy, changes turned off, off, switched, canceled), "This computer" (mode and source, next maintenance, disk check, pressure, last run), report-only results notice, Details and History of a report-only run, About help links, read-only Settings, tray menu with Help and feedback, tooltip and notification texts in report-only mode: light, dark and the high contrast path inspected (render `status\`); no "your administrator" in `src/tray` or the user-action script; `--self-test` covers the schedule and pressure arithmetic, the 63-character tooltip and the report-only notification line.
 - [ ] Narrator pass (not done).
 - [ ] Real high contrast theme and a second monitor at another DPI (not available here).
 - [x] End-to-end window run in Windows Sandbox (2026-11-04, signed build, tester-confirmed).

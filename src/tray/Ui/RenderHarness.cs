@@ -33,9 +33,29 @@ namespace DeadLoad.Tray.Ui
     internal sealed class SampleBackend : IWindowBackend
     {
         public bool IsSample { get { return true; } }
-        public bool AllowClean { get { return true; } }
+        public bool AllowClean { get { return Tray.AllowCleanTemp; } }
         public bool AllowRequestCleanup { get { return true; } }
         public string EngineVersion { get { return "0.1.0"; } }
+
+        /// <summary>The tray settings the harness shows (defaults; a variant changes them).</summary>
+        public TraySettings Tray = new TraySettings();
+
+        /// <summary>The registry mode shown before a configuration snapshot is published.</summary>
+        public MachineMode Mode = new MachineMode { ReportOnly = true, ReportOnlySource = "Local" };
+
+        public bool Dismissed;
+
+        /// <summary>Last run report the harness shows; null reads the embedded sample.</summary>
+        public LastRunReport LastRun;
+
+        /// <summary>Free space the harness shows; null reads the sample analysis' volume.</summary>
+        public DiskStatus Disk;
+
+        public TraySettings ReadTraySettings() { return Tray; }
+        public MachineMode ReadMachineMode() { return Mode; }
+        public bool FirstRunDismissed { get { return Dismissed; } }
+        public void DismissFirstRun() { Dismissed = true; }
+        public void OpenLink(string url) { }
 
         public event EventHandler MachineReportChanged
         {
@@ -45,6 +65,7 @@ namespace DeadLoad.Tray.Ui
 
         public DiskStatus ReadDisk()
         {
+            if (Disk != null) { return Disk; }
             AnalysisDocument sample = AnalysisDocument.Parse(Samples.Read("analysis.json"));
             return new DiskStatus { Drive = sample.Drive, SizeBytes = sample.SizeBytes ?? 0, FreeBytes = sample.FreeBytes ?? 0 };
         }
@@ -66,7 +87,7 @@ namespace DeadLoad.Tray.Ui
         public LastRunReport LoadLastRun(out string error)
         {
             error = null;
-            return LastRunReport.Parse(Samples.Read("last-run.json"));
+            return LastRun ?? LastRunReport.Parse(Samples.Read("last-run.json"));
         }
 
         public Task<HistoryLoad> LoadHistoryAsync()
@@ -80,7 +101,7 @@ namespace DeadLoad.Tray.Ui
             LastRunReport run = LastRunReport.Parse(Samples.Read("last-run.json"));
             CleanupReport cleanup = CleanupReport.Parse(Samples.Read("last-cleanup.json"));
             load.Entries.Add(new HistoryEntry { EndUtc = cleanup.EndUtc, Who = "You", Mode = "Cleanup review", Result = cleanup.Result, FreedBytes = cleanup.FreedBytes, DeletedCount = cleanup.DeletedCount, SkippedCount = cleanup.SkippedCount });
-            load.Entries.Add(new HistoryEntry { EndUtc = cleanup.StartUtc.Value.AddSeconds(-3), Who = "You", Mode = "User (report only)", Result = "Success", FreedBytes = 0, DeletedCount = 0, SkippedCount = 0 });
+            load.Entries.Add(new HistoryEntry { EndUtc = cleanup.StartUtc.Value.AddSeconds(-3), Who = "You", Mode = "User", Result = "Measured", FreedBytes = 0, DeletedCount = 0, SkippedCount = 0, ReportOnly = true, CandidateBytes = 8396800 });
             load.Entries.Add(HistoryReader.FromRun(run, "This computer"));
             // Invented earlier runs (sample data): a quiet week of scheduled maintenance.
             for (int day = 1; day <= 6; day++)
@@ -128,7 +149,8 @@ namespace DeadLoad.Tray.Ui
             Format.FixedNowUtc = new DateTime(2026, 11, 4, 17, 0, 0, DateTimeKind.Utc);
             ThemeManager.ForceReducedMotion = true;
             var written = new List<string>();
-            var backend = new SampleBackend();
+            // The first-run card has its own set below; the page renders show the page itself.
+            var backend = new SampleBackend { Dismissed = true };
             foreach (ThemeMode mode in new[] { ThemeMode.Light, ThemeMode.Dark })
             {
                 foreach (float scale in new[] { 1f, 1.5f })
@@ -145,6 +167,15 @@ namespace DeadLoad.Tray.Ui
             foreach (ThemeMode mode in new[] { ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast })
             {
                 RenderSettingsSet(backend, mode, settingsDir, written);
+            }
+            // The first-run card, "This computer" in report-only mode, the read-only editor, the
+            // tray menu and the notification texts (issues 5 and 15) in their own folder.
+            string statusDir = Path.Combine(outDir, "status");
+            Directory.CreateDirectory(statusDir);
+            foreach (ThemeMode mode in new[] { ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast })
+            {
+                RenderStatusSet(mode, statusDir, written);
+                RenderTraySet(mode, statusDir, written);
             }
             File.WriteAllLines(Path.Combine(outDir, "index.txt"), written.ToArray());
             return 0;
@@ -166,6 +197,7 @@ namespace DeadLoad.Tray.Ui
                 window.ClientSize = new Size(ThemeManager.S(Width96), ThemeManager.S(Height96));
                 window.Show();
                 Pump();
+                window.PublishConfiguration(configuration);
                 CleanupPage page = window.Cleanup;
 
                 window.ShowPage(PageId.Cleanup);
@@ -313,6 +345,252 @@ namespace DeadLoad.Tray.Ui
                 }
                 window.Close();
             }
+        }
+
+        /// <summary>A copy of the sample configuration with some values replaced (name, value, source).</summary>
+        private static ConfigurationSnapshot ConfigurationVariant(params string[] changes)
+        {
+            ConfigurationSnapshot snapshot = ConfigurationSnapshot.Parse(Samples.Read("configuration.json"));
+            for (int i = 0; i + 2 < changes.Length; i += 3)
+            {
+                foreach (ConfigurationSetting s in snapshot.Settings)
+                {
+                    if (!s.Ignored && string.Equals(s.Name, changes[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        s.Value = changes[i + 1];
+                        s.Source = changes[i + 2];
+                    }
+                }
+            }
+            return snapshot;
+        }
+
+        /// <summary>Sample variant: the last machine run was report-only (it measured 2.3 GB in 512 items).</summary>
+        private static LastRunReport ReportOnlyRun()
+        {
+            LastRunReport run = LastRunReport.Parse(Samples.Read("last-run.json"));
+            run.ReportOnly = true;
+            run.Result = "Success";
+            run.FreedBytes = 0;
+            run.DeletedCount = 0;
+            run.CandidateBytes = 2469606195L;
+            run.CandidateCount = 512;
+            foreach (RunCategory c in run.Categories)
+            {
+                c.CandidateBytes = c.CandidateBytes > 0 ? c.CandidateBytes : c.FreedBytes;
+                c.FreedBytes = 0;
+                c.ActedCount = 0;
+            }
+            return run;
+        }
+
+        private static MainWindow OpenSampleWindow(SampleBackend backend)
+        {
+            var window = new MainWindow(backend, 96);
+            window.StartPosition = FormStartPosition.Manual;
+            window.Location = new Point(-30000, -30000);
+            window.ShowInTaskbar = false;
+            window.ClientSize = new Size(ThemeManager.S(Width96), ThemeManager.S(Height96));
+            window.Show();
+            Pump();
+            return window;
+        }
+
+        /// <summary>
+        /// The first-run card in every state (report-only from this computer's settings, clean,
+        /// locked by Group Policy, changes turned off, off, switched, canceled), "This computer"
+        /// with a report-only run under disk pressure, the results, Details and History of that
+        /// run, the About page's help links, and the Settings page with changes turned off.
+        /// </summary>
+        private static void RenderStatusSet(ThemeMode mode, string outDir, List<string> written)
+        {
+            ThemeManager.ForcedMode = mode;
+            ThemeManager.RenderScale = 1f;
+            string suffix = "-" + mode.ToString().ToLowerInvariant();
+            var variants = new List<KeyValuePair<string, ConfigurationSnapshot>>
+            {
+                new KeyValuePair<string, ConfigurationSnapshot>("first-run-01-report-only", ConfigurationVariant()),
+                new KeyValuePair<string, ConfigurationSnapshot>("first-run-02-clean", ConfigurationVariant("ReportOnly", "0", "Default")),
+                new KeyValuePair<string, ConfigurationSnapshot>("first-run-03-policy-locked", ConfigurationVariant("ReportOnly", "1", "Policy")),
+                new KeyValuePair<string, ConfigurationSnapshot>("first-run-04-changes-forbidden", ConfigurationVariant()),
+                new KeyValuePair<string, ConfigurationSnapshot>("first-run-05-off", ConfigurationVariant("Enabled", "0", "Local")),
+            };
+            foreach (KeyValuePair<string, ConfigurationSnapshot> variant in variants)
+            {
+                var backend = new SampleBackend();
+                bool forbidden = variant.Key.EndsWith("changes-forbidden", StringComparison.Ordinal);
+                if (forbidden)
+                {
+                    backend.Tray.AllowChangeSettings = false;
+                    backend.Tray.Sources["AllowChangeSettings"] = "Policy";
+                }
+                using (MainWindow window = OpenSampleWindow(backend))
+                {
+                    window.PublishConfiguration(variant.Value);
+                    window.ShowPage(PageId.Cleanup);
+                    window.Cleanup.ShowPhase(CleanupPhase.Idle);
+                    Save(window, outDir, variant.Key + suffix, written);
+                    if (variant.Key.EndsWith("report-only", StringComparison.Ordinal))
+                    {
+                        MachineMode before = MachineMode.FromConfiguration(variant.Value, backend.Mode);
+                        // As live: the save succeeded, then the configuration read again says Clean.
+                        window.Cleanup.ShowSwitchResult(new ApplySettingsResult { Result = "Success" }, before);
+                        window.PublishConfiguration(ConfigurationVariant("ReportOnly", "0", "Local"));
+                        Save(window, outDir, "first-run-06-switched" + suffix, written);
+                        window.PublishConfiguration(variant.Value);
+                        window.Cleanup.ShowSwitchResult(ApplySettingsResult.Canceled(), before);
+                        Save(window, outDir, "first-run-07-switch-canceled" + suffix, written);
+                    }
+                    if (forbidden)
+                    {
+                        window.SettingsView.ReloadTraySettings();
+                        window.SettingsView.SetSnapshot(variant.Value);
+                        window.ShowPage(PageId.Settings);
+                        Save(window, outDir, "settings-09-changes-forbidden" + suffix, written);
+                    }
+                    window.Close();
+                }
+            }
+
+            // "This computer" (FR-15): report-only, a report-only last run, below the pressure floor.
+            var status = new SampleBackend { Dismissed = true, LastRun = ReportOnlyRun() };
+            status.Disk = new DiskStatus { Drive = "C:", SizeBytes = 511101235200L, FreeBytes = 21474836480L };
+            using (MainWindow window = OpenSampleWindow(status))
+            {
+                window.PublishConfiguration(ConfigurationVariant());
+                window.ShowPage(PageId.Cleanup);
+                window.Cleanup.ShowPhase(CleanupPhase.Idle);
+                Save(window, outDir, "status-01-this-computer-report-only" + suffix, written);
+                window.Cleanup.ShowResults(AnalysisDocument.Parse(Samples.Read("analysis.json")), TimeSpan.FromSeconds(3));
+                Save(window, outDir, "status-02-results-report-only" + suffix, written);
+                window.Details.UserFirst = false;
+                window.ShowPage(PageId.Details);
+                Save(window, outDir, "status-03-details-report-only" + suffix, written);
+                HistoryLoad history = SampleBackend.SampleHistory();
+                HistoryEntry latest = HistoryReader.FromRun(status.LastRun, "This computer");
+                latest.EndUtc = Format.FixedNowUtc.Value.AddHours(-1);
+                history.Entries.Insert(0, latest);
+                var historyPage = (HistoryPage)window.PageOf(PageId.History);
+                window.ShowPage(PageId.History);
+                historyPage.SetLoaded(history);
+                window.RenderPage(historyPage, false);
+                Save(window, outDir, "status-04-history-report-only" + suffix, written);
+                window.ShowPage(PageId.About);
+                Save(window, outDir, "status-05-about-help" + suffix, written);
+                window.Close();
+            }
+        }
+
+        /// <summary>
+        /// The tray menu with Help and feedback open, and every notification and tooltip text in
+        /// report-only mode (Windows draws the real balloons and tooltip, so the words are shown
+        /// on a sheet; the same strings are written to tray-text-*.txt).
+        /// </summary>
+        private static void RenderTraySet(ThemeMode mode, string outDir, List<string> written)
+        {
+            ThemeManager.ForcedMode = mode;
+            ThemeManager.RenderScale = 1f;
+            ThemeManager.Apply(mode, 96);
+            string suffix = "-" + mode.ToString().ToLowerInvariant();
+
+            // The same items, in the same order, as TrayContext builds.
+            using (var menu = new ContextMenuStrip())
+            {
+                var open = new ToolStripMenuItem("Open DeadLoad");
+                open.Font = new Font(menu.Font, FontStyle.Bold);
+                menu.Items.Add(open);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("Clean my temp files"));
+                menu.Items.Add(new ToolStripMenuItem("Request a cleanup"));
+                menu.Items.Add(new ToolStripMenuItem("Collect my logs for support"));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("Open my journals folder"));
+                menu.Items.Add(new ToolStripMenuItem("View last report"));
+                ToolStripMenuItem help = TrayContext.BuildHelpMenu();
+                menu.Items.Add(help);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("Exit"));
+                ToolStripDropDown sub = help.DropDown;
+                foreach (ToolStrip strip in new ToolStrip[] { menu, sub })
+                {
+                    strip.CreateControl();
+                    strip.PerformLayout();
+                    strip.Size = strip.GetPreferredSize(Size.Empty);
+                }
+                int gap = 4;
+                using (var bitmap = new Bitmap(menu.Width + gap + sub.Width, Math.Max(menu.Height, sub.Height), PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(bitmap)) { g.Clear(ThemeManager.Palette.Canvas); }
+                    menu.DrawToBitmap(bitmap, new Rectangle(0, 0, menu.Width, menu.Height));
+                    sub.DrawToBitmap(bitmap, new Rectangle(menu.Width + gap, 0, sub.Width, sub.Height));
+                    bitmap.Save(Path.Combine(outDir, "tray-01-menu-help" + suffix + ".png"), ImageFormat.Png);
+                    written.Add("tray-01-menu-help" + suffix + ".png " + bitmap.Width + "x" + bitmap.Height);
+                }
+            }
+
+            var reportOnly = new MachineMode { ReportOnly = true, ReportOnlySource = "Local" };
+            var clean = new MachineMode();
+            var off = new MachineMode { Enabled = false, EnabledSource = "Policy" };
+            DateTime now = Format.FixedNowUtc.Value.ToLocalTime();
+            var disk = new DiskStatus { Drive = "C:\\", SizeBytes = 511101235200L, FreeBytes = 9663676416L };
+            LastRunReport run = ReportOnlyRun();
+            run.EndTimeUtc = Format.FixedNowUtc.Value.AddDays(-3);
+            var lines = new List<KeyValuePair<string, string>>
+            {
+                Pair("Tooltip, report-only", TrayContext.BuildTooltip(disk, run, reportOnly, now)),
+                Pair("Tooltip, clean", TrayContext.BuildTooltip(disk, LastRunReport.Parse(Samples.Read("last-run.json")), clean, now)),
+                Pair("Tooltip, off by Group Policy", TrayContext.BuildTooltip(disk, null, off, now)),
+                Pair(TrayContext.FirstRunNoticeTitle, TrayContext.NotificationText(TrayContext.FirstRunNoticeText(reportOnly), reportOnly)),
+                Pair(TrayContext.CompletionTitle(run), TrayContext.NotificationText(TrayContext.CompletionText(run), reportOnly)),
+                Pair("Low disk space", TrayContext.NotificationText(TrayContext.LowDiskText(disk, true), reportOnly)),
+                Pair("Cleanup requested", TrayContext.NotificationText(TrayContext.RequestStartedText(reportOnly), reportOnly)),
+                Pair("Temp cleanup: Success", TrayContext.NotificationText("Freed 412.0 MB from your temp files.", reportOnly)),
+                Pair("Temp cleanup: Success (nothing old enough)", TrayContext.NotificationText("No temp files were old enough to remove.", reportOnly)),
+                Pair("Log collection: Success", TrayContext.NotificationText("Logs collected.\nSaved to C:\\Users\\sample\\Desktop\\DeadLoad-support.zip", reportOnly)),
+            };
+            var text = new List<string>();
+            foreach (KeyValuePair<string, string> pair in lines)
+            {
+                text.Add("[" + pair.Key + "] (" + pair.Value.Length + " characters)");
+                text.Add(pair.Value);
+                text.Add(string.Empty);
+            }
+            File.WriteAllLines(Path.Combine(outDir, "tray-text" + suffix + ".txt"), text.ToArray());
+
+            using (var sheet = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(-30000, -30000), ShowInTaskbar = false })
+            {
+                sheet.AutoScaleMode = AutoScaleMode.None;
+                StackPanel root = Views.PageRoot();
+                Views.Header(root, "Tray texts in report-only mode", "The tooltip and the notifications as the tray builds them (Windows draws the real ones).");
+                foreach (KeyValuePair<string, string> pair in lines)
+                {
+                    Card card = Views.Card(pair.Key);
+                    card.Spacing = ThemeManager.S(2);
+                    foreach (string line in pair.Value.Split('\n')) { card.Controls.Add(Views.Body(line)); }
+                    root.Controls.Add(card);
+                }
+                Surfaces.Apply(root);
+                int width = ThemeManager.S(640);
+                int height = root.GetPreferredSize(new Size(width, 0)).Height;
+                root.SetBounds(0, 0, width, height);
+                sheet.ClientSize = new Size(width, height);
+                sheet.BackColor = ThemeManager.Palette.Canvas;
+                sheet.Controls.Add(root);
+                sheet.Show();
+                Pump();
+                using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+                {
+                    root.DrawToBitmap(bitmap, new Rectangle(0, 0, width, height));
+                    bitmap.Save(Path.Combine(outDir, "tray-02-texts" + suffix + ".png"), ImageFormat.Png);
+                    written.Add("tray-02-texts" + suffix + ".png " + width + "x" + height);
+                }
+                sheet.Close();
+            }
+        }
+
+        private static KeyValuePair<string, string> Pair(string key, string value)
+        {
+            return new KeyValuePair<string, string>(key, value);
         }
 
         /// <summary>Sample variant: the scan stopped early and a running Revit held temp files back.</summary>

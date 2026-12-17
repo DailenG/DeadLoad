@@ -563,6 +563,20 @@ namespace DeadLoad.Tray.Ui
         public long? FreedBytes;
         public long? DeletedCount;
         public long? SkippedCount;
+        /// <summary>A report-only machine run: it deleted nothing by design.</summary>
+        public bool ReportOnly;
+        public long? CandidateBytes;
+
+        /// <summary>The Recovered cell: never "0 bytes" for a run that was not allowed to delete.</summary>
+        public string RecoveredText
+        {
+            get
+            {
+                // Report-only deleted nothing by design: "~" marks what a cleanup would have freed.
+                if (ReportOnly) { return CandidateBytes.HasValue && CandidateBytes.Value > 0 ? "~" + Format.Bytes(CandidateBytes.Value) : "-"; }
+                return FreedBytes.HasValue ? Format.Bytes(FreedBytes.Value) : "-";
+            }
+        }
     }
 
     internal sealed class HistoryLoad
@@ -633,17 +647,20 @@ namespace DeadLoad.Tray.Ui
 
         public static HistoryEntry FromRun(LastRunReport run, string who)
         {
-            string mode = run.Mode ?? "-";
-            if (run.ReportOnly) { mode += " (report only)"; }
+            string result = run.Result;
+            // A report-only run that succeeded measured; "Measured" fits the short column.
+            if (run.ReportOnly && string.Equals(result, "Success", StringComparison.OrdinalIgnoreCase)) { result = "Measured"; }
             return new HistoryEntry
             {
                 EndUtc = run.EndTimeUtc,
                 Who = who,
-                Mode = mode,
-                Result = run.Result,
+                Mode = run.Mode ?? "-",
+                Result = result,
                 FreedBytes = run.FreedBytes,
                 DeletedCount = run.DeletedCount,
                 SkippedCount = run.SkippedCount,
+                ReportOnly = run.ReportOnly,
+                CandidateBytes = run.CandidateBytes,
             };
         }
     }

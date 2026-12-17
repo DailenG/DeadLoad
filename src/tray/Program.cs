@@ -170,6 +170,9 @@ namespace DeadLoad.Tray
                 AddSetting(lines, settings, "AllowCleanTemp", settings.AllowCleanTemp);
                 AddSetting(lines, settings, "AllowRequestCleanup", settings.AllowRequestCleanup);
                 AddSetting(lines, settings, "AllowCollectLogs", settings.AllowCollectLogs);
+                AddSetting(lines, settings, "AllowChangeSettings", settings.AllowChangeSettings);
+                MachineMode mode = MachineMode.Load();
+                lines.Add("Mode=" + mode.Name + " (Enabled " + mode.EnabledSource + ", ReportOnly " + mode.ReportOnlySource + ")");
                 AddSetting(lines, settings, "LowDiskNotifications", settings.LowDiskNotifications);
                 AddSetting(lines, settings, "NotifyBelowGB", settings.NotifyBelowGB);
                 AddSetting(lines, settings, "NotifyBelowPercent", settings.NotifyBelowPercent);
@@ -289,6 +292,9 @@ namespace DeadLoad.Tray
                     return "FAILED last-run.json categories sample";
                 }
 
+                string status = StatusCheck(machine);
+                if (status != null) { return status; }
+
                 string body = Ui.ConfirmCleanDialog.BodyText(5, 2, 6299648);
                 if (!body.StartsWith("You're about to remove 5 selected files across 2 categories (estimated ", StringComparison.Ordinal) ||
                     !body.EndsWith("). Review the included paths before continuing. Deleted files cannot be restored by DeadLoad.", StringComparison.Ordinal))
@@ -301,6 +307,50 @@ namespace DeadLoad.Tray
                 return "FAILED window samples: " + ex.Message;
             }
             return "OK";
+        }
+
+        /// <summary>
+        /// "This computer" and the report-only texts (issues 5 and 15): the next weekly and daily
+        /// run, the pressure floor, the tooltip within 63 characters with the mode first, the
+        /// report-only line on every notification, and no "freed nothing" for a report-only run.
+        /// </summary>
+        private static string StatusCheck(LastRunReport machine)
+        {
+            // 2026-11-04 is a Wednesday.
+            var now = new DateTime(2026, 11, 4, 17, 0, 0, DateTimeKind.Local);
+            DateTime? weekly = MachineSchedule.NextWeekly("Monday,Thursday", "03:00", now);
+            DateTime? sameDay = MachineSchedule.NextWeekly("Wednesday", "18:30", now);
+            DateTime? daily = MachineSchedule.NextDaily("12:30", now);
+            if (weekly != new DateTime(2026, 11, 5, 3, 0, 0) || sameDay != new DateTime(2026, 11, 4, 18, 30, 0) ||
+                daily != new DateTime(2026, 11, 5, 12, 30, 0) || MachineSchedule.NextWeekly("Someday", "03:00", now).HasValue ||
+                MachineSchedule.DaysText("Thursday,Monday") != "Monday and Thursday")
+            {
+                return "FAILED schedule arithmetic";
+            }
+            long size = 500L * 1024 * 1024 * 1024;
+            if (MachineSchedule.Threshold("30", "5", size) != 30L * 1024 * 1024 * 1024 || MachineSchedule.Threshold("10", "10", size) != size / 10)
+            {
+                return "FAILED pressure threshold";
+            }
+
+            var reportOnly = new MachineMode { ReportOnly = true, ReportOnlySource = "Local" };
+            var disk = new DiskStatus { Drive = "C:\\", SizeBytes = 2000L * 1024 * 1024 * 1024, FreeBytes = 1234L * 1024 * 1024 * 1024 };
+            machine.ReportOnly = true;
+            machine.FreedBytes = 0;
+            machine.CandidateBytes = 1024L * 1024 * 1024;
+            machine.CandidateCount = 12;
+            string tooltip = TrayContext.BuildTooltip(disk, machine, reportOnly, now);
+            string outcome = machine.OutcomeText();
+            string notice = TrayContext.NotificationText(new string('x', 300), reportOnly);
+            if (tooltip.Length > 63 || !tooltip.StartsWith("DeadLoad (report only)", StringComparison.Ordinal) ||
+                outcome.IndexOf("would remove about " + LastRunReport.FormatBytes(1024L * 1024 * 1024) + " in 12 items", StringComparison.Ordinal) < 0 || outcome.IndexOf("Freed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                notice.Length > 255 || !notice.EndsWith(TrayContext.ReportOnlyLine, StringComparison.Ordinal) ||
+                TrayContext.NotificationText("Done.", new MachineMode()) != "Done." ||
+                TrayContext.NotificationText(TrayContext.RequestStartedText(reportOnly), reportOnly).IndexOf(TrayContext.ReportOnlyLine, StringComparison.Ordinal) >= 0)
+            {
+                return "FAILED report-only texts: " + tooltip.Replace("\n", " | ");
+            }
+            return null;
         }
 
         /// <summary>

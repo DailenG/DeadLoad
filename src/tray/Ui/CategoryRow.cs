@@ -94,7 +94,7 @@ namespace DeadLoad.Tray.Ui
                 // The lock already stands in the checkbox column; the sentence needs no second one.
                 if (string.Equals(Category.UnavailableReason, "Restricted", StringComparison.OrdinalIgnoreCase))
                 {
-                    return "Managed by your administrator; not cleaned from here.";
+                    return "Only the scheduled maintenance cleans this; not cleaned from here.";
                 }
                 return string.IsNullOrEmpty(Category.UnavailableText) ? "Not cleaned from here." : Category.UnavailableText;
             }

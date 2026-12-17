@@ -23,8 +23,11 @@ namespace DeadLoad.Tray.Ui
     /// Analyze, Review, Clean (design system sections 6 and 9; docs/design/ENGINE-UI-CONTRACT.md).
     /// Analyze is report-only and may be canceled. The only Clean button is on the Review view,
     /// behind the confirmation dialog; Restricted and other unavailable categories can never be
-    /// selected. Below the user's own cleanup, "This computer" shows the last machine
-    /// maintenance and can request one (the SYSTEM task; nothing here elevates).
+    /// selected. Machine report-only does not block the user's own Clean (ARCHITECTURE D39).
+    /// Above it, until the user dismisses it, the first-run card says what DeadLoad does and
+    /// offers "Switch to Clean" through the Settings save (one approval). Below the user's own
+    /// cleanup, "This computer" shows the mode, the next runs, disk pressure and the last machine
+    /// run (FR-15), and can request one (the SYSTEM task; nothing here elevates).
     /// </summary>
     internal sealed class CleanupPage : Page
     {
@@ -46,11 +49,31 @@ namespace DeadLoad.Tray.Ui
         private bool requestPending;
         private TextBlock selectionLine;
         private ThemedButton reviewButton;
+        private bool switching;
+        private string switchMessage;
+        private Tone switchTone;
+        // Saved: no second offer while the fresh configuration is still being read.
+        private bool switchSucceeded;
 
         public CleanupPage(MainWindow window, IWindowBackend backend) : base(window, backend)
         {
             if (!backend.AllowClean) { phase = CleanupPhase.Disabled; }
             backend.MachineReportChanged += OnMachineReportChanged;
+            window.ConfigurationChanged += (sender, args) => { if (!Busy) { Render(true); } };
+        }
+
+        /// <summary>The mode of the scheduled runs: the engine's snapshot when read, else the registry.</summary>
+        private MachineMode Mode()
+        {
+            return MachineMode.FromConfiguration(Window.Configuration, Backend.ReadMachineMode());
+        }
+
+        /// <summary>Why Analyze and Clean are not offered, naming the real source (never "your administrator").</summary>
+        private string DisabledTitle()
+        {
+            MachineMode mode = Mode();
+            if (mode.IsOff) { return "DeadLoad is turned off on this computer."; }
+            return "Cleaning your own files is turned off " + MachineMode.ByWhom(Backend.ReadTraySettings().SourceOf("AllowCleanTemp")) + ".";
         }
 
         public CleanupPhase Phase { get { return phase; } }
@@ -72,7 +95,7 @@ namespace DeadLoad.Tray.Ui
                     case CleanupPhase.Cleaning: return "Removing the selected files...";
                     case CleanupPhase.Complete: return "Cleanup complete.";
                     case CleanupPhase.Problem: return problemTitle;
-                    case CleanupPhase.Disabled: return "Cleanup is turned off by your administrator.";
+                    case CleanupPhase.Disabled: return DisabledTitle();
                     default: return "Ready. Nothing is removed until you review and confirm.";
                 }
             }
@@ -280,7 +303,9 @@ namespace DeadLoad.Tray.Ui
             if (error == null)
             {
                 requestPending = true;
-                requestMessage = "Cleanup requested. It runs in the background; this card updates when it finishes.";
+                requestMessage = Mode().IsReportOnly
+                    ? "Cleanup requested. In report-only mode it measures what it would remove and deletes nothing; this card updates when it finishes."
+                    : "Cleanup requested. It runs in the background; this card updates when it finishes.";
             }
             else
             {
@@ -288,6 +313,68 @@ namespace DeadLoad.Tray.Ui
                 requestMessage = error;
             }
             Render(true);
+        }
+
+        /// <summary>
+        /// The first-run card's "Switch to Clean": the Settings page's save path (one elevated
+        /// ApplySettings run, one approval prompt, event 1004 per change), only the values the
+        /// mode needs.
+        /// </summary>
+        private async void SwitchToClean()
+        {
+            if (switching || Backend.IsSample) { return; }
+            MachineMode mode = Mode();
+            var changes = new List<SettingChange>();
+            if (!mode.Enabled) { changes.Add(new SettingChange { Name = @"General\Enabled", Value = "1" }); }
+            if (mode.ReportOnly) { changes.Add(new SettingChange { Name = @"General\ReportOnly", Value = "0" }); }
+            if (changes.Count == 0) { return; }
+            switching = true;
+            switchMessage = null;
+            Render(true);
+            ApplySettingsResult result = await Backend.ApplySettingsAsync(changes, Window.Handle);
+            switching = false;
+            if (Window.IsDisposed) { return; }
+            ShowSwitchResult(result, mode);
+            if (!result.Is(ApplySettingsResult.CanceledResult))
+            {
+                Window.SettingsView.MarkStale();
+                Window.LoadConfiguration();
+            }
+        }
+
+        /// <summary>The outcome of "Switch to Clean" in the first-run card (also the render harness).</summary>
+        public void ShowSwitchResult(ApplySettingsResult result, MachineMode before)
+        {
+            switchSucceeded = result.Is("Success");
+            if (result.Is(ApplySettingsResult.CanceledResult))
+            {
+                switchTone = Tone.Info;
+                switchMessage = "Not switched: the administrator approval was canceled. DeadLoad stays in " + before.Name.ToLowerInvariant() + " mode.";
+            }
+            else if (result.Is("Success"))
+            {
+                switchTone = Tone.Success;
+                switchMessage = "Switched. The scheduled maintenance now cleans up on schedule. You can change the mode any time on the Settings page.";
+            }
+            else
+            {
+                string reason = result.Message;
+                foreach (ApplyChange change in result.Changes)
+                {
+                    if (!change.Saved && !string.IsNullOrEmpty(change.Error)) { reason = change.Error; break; }
+                }
+                switchTone = Tone.Warning;
+                switchMessage = "Not switched: " + (string.IsNullOrEmpty(reason) ? "the settings could not be saved." : reason);
+            }
+            Render(true);
+        }
+
+        private void DismissFirstRun()
+        {
+            Backend.DismissFirstRun();
+            switchMessage = null;
+            FocusTarget = null;
+            Render(false);
         }
 
         private void OnMachineReportChanged(object sender, EventArgs e)
@@ -396,9 +483,66 @@ namespace DeadLoad.Tray.Ui
             return disk == null ? new CapacityBar(TrayPaths.SystemDrive, null, null) : new CapacityBar(disk.Drive, disk.SizeBytes, disk.FreeBytes);
         }
 
+        /// <summary>The first-run card while the user has not dismissed it (or a switch result is showing).</summary>
+        private void AddFirstRun(StackPanel root)
+        {
+            if (Backend.FirstRunDismissed && !switching && switchMessage == null) { return; }
+            root.Controls.Add(FirstRunCard());
+        }
+
+        private Card FirstRunCard()
+        {
+            MachineMode mode = Mode();
+            TraySettings tray = Backend.ReadTraySettings();
+            Card card = Views.Card("Welcome to DeadLoad");
+            card.Controls.Add(Views.Body("DeadLoad keeps this PC's system drive from filling up with leftovers: temporary files, crash reports, installer logs and Autodesk caches. It never touches design files such as RVT and DWG, or your Documents, Desktop and OneDrive. A maintenance run cleans up weekly and a disk check runs daily; on this page you can also review and clean your own files at any time."));
+            var facts = new FactList();
+            facts.Add("Current mode", mode.Name + " (" + mode.SourceText + ")", false);
+            facts.Add("What it means", mode.Summary, false);
+            card.Controls.Add(facts);
+
+            var bar = new ButtonBar(false);
+            ThemedButton primary = null;
+            if (switching)
+            {
+                card.Controls.Add(new ProgressStrip("Switching to Clean...", "Approve the administrator prompt to continue."));
+            }
+            else if (switchMessage != null)
+            {
+                card.Controls.Add(new Notice(switchTone, null, switchMessage));
+            }
+            if (!switching && !switchSucceeded && !mode.IsClean)
+            {
+                if (mode.SetByPolicy)
+                {
+                    card.Controls.Add(new Notice(Tone.Info, "The mode is locked.", "Group Policy sets the mode on this computer, so it can be changed only in the policy."));
+                }
+                else if (!tray.AllowChangeSettings)
+                {
+                    card.Controls.Add(new Notice(Tone.Info, "The mode cannot be changed here.",
+                        "Changing settings in this window is turned off " + MachineMode.ByWhom(tray.SourceOf("AllowChangeSettings")) + ". An administrator can change the mode with Set-DeadLoadSetting."));
+                }
+                else
+                {
+                    card.Controls.Add(Views.Caption("Switch to Clean lets the scheduled maintenance remove what the turned-on categories' rules select. It asks for administrator approval once; you can switch back on the Settings page."));
+                    primary = bar.Add(Button("Switch to Clean", ButtonKind.Primary, (s, e) => SwitchToClean()));
+                    primary.AccessibleDescription = "Leaves report-only mode after one administrator approval.";
+                }
+            }
+            ThemedButton dismiss = bar.Add(Button(primary != null ? "Keep Report Only" : "Got It", ButtonKind.Secondary, (s, e) => DismissFirstRun()));
+            dismiss.AccessibleDescription = "Hides this introduction for your account.";
+            dismiss.Enabled = !switching;
+            if (mode.IsOff && primary != null) { dismiss.Text = "Keep It Off"; }
+            if (primary != null) { primary.Enabled = !switching; }
+            if (switching || switchSucceeded) { dismiss.Text = "Got It"; }
+            card.Controls.Add(bar);
+            return card;
+        }
+
         private void BuildIdle(StackPanel root)
         {
             Views.Header(root, HeaderTitle, HeaderSubtitle);
+            AddFirstRun(root);
             if (!string.IsNullOrEmpty(note)) { root.Controls.Add(new Notice(Tone.Info, null, note)); }
             Card card = Views.Card(null);
             card.Controls.Add(LiveCapacity());
@@ -415,8 +559,11 @@ namespace DeadLoad.Tray.Ui
         {
             Views.Header(root, HeaderTitle, HeaderSubtitle);
             Card card = Views.Card(null);
-            card.Controls.Add(new Notice(Tone.Info, "Cleanup is turned off by your administrator.",
-                "Analyze and clean are not available on this computer. The scheduled maintenance still runs as your administrator configures it."));
+            AddFirstRun(root);
+            card.Controls.Add(new Notice(Tone.Info, DisabledTitle(),
+                Mode().IsOff
+                    ? "Analyze and clean are not available, and the scheduled runs change nothing."
+                    : "Analyze and clean are not available here. The scheduled maintenance still runs by this computer's settings."));
             card.Controls.Add(LiveCapacity());
             root.Controls.Add(card);
             root.Controls.Add(MachineCard());
@@ -448,7 +595,12 @@ namespace DeadLoad.Tray.Ui
             Views.Header(root, HeaderTitle, HeaderSubtitle);
             if (analysis.ReportOnly)
             {
-                root.Controls.Add(new Notice(Tone.Info, "Report-only mode is on.", "DeadLoad is set to report only on this computer, so nothing can be removed from here. The list shows what a cleanup would find. The mode is on the Settings page."));
+                // An engine from before D39 still refuses Clean in report-only mode.
+                root.Controls.Add(new Notice(Tone.Info, "Report-only mode is on.", "This version of the engine does not clean in report-only mode, so the list shows what a cleanup would find. The mode is on the Settings page."));
+            }
+            else if (Mode().IsReportOnly)
+            {
+                root.Controls.Add(new Notice(Tone.Info, "Report-only mode is on for the scheduled maintenance.", "The weekly maintenance only measures. What you select here is still removed when you clean, from your own profile only."));
             }
             if (string.Equals(analysis.Result, "Partial", StringComparison.OrdinalIgnoreCase))
             {
@@ -488,7 +640,7 @@ namespace DeadLoad.Tray.Ui
 
             var heading = new StackPanel { Spacing = ThemeManager.S(4), Margin = new Padding(0, ThemeManager.S(8), 0, 0) };
             heading.Controls.Add(Views.Section("Categories"));
-            heading.Controls.Add(Views.Caption("Routine items start selected. Review items start unselected: removing them can mean a rebuild or a download. Restricted items are managed by your administrator."));
+            heading.Controls.Add(Views.Caption("Routine items start selected. Review items start unselected: removing them can mean a rebuild or a download. Restricted items are cleaned only by the scheduled maintenance."));
             root.Controls.Add(heading);
 
             Card list = Views.Card(null);
@@ -606,7 +758,7 @@ namespace DeadLoad.Tray.Ui
             bool reportOnly = string.Equals(report.Result, "ReportOnly", StringComparison.OrdinalIgnoreCase);
             if (reportOnly)
             {
-                Views.Header(root, "Nothing was removed.", "Report-only mode is on, so the cleanup only reported what it would remove. The mode is on the Settings page.");
+                Views.Header(root, "Nothing was removed.", "This was a measure-only run: it reported what it would remove and deleted nothing.");
             }
             else
             {
@@ -616,7 +768,7 @@ namespace DeadLoad.Tray.Ui
             Card summary = Views.Card(null);
             string detail = report.EstimatedBytes > 0 ? "of an estimated " + Format.Bytes(report.EstimatedBytes) : string.Empty;
             if (report.EndUtc.HasValue) { detail += (detail.Length > 0 ? " \u00B7 " : string.Empty) + "finished " + Format.TimeOfDay(report.EndUtc.Value); }
-            summary.Controls.Add(new ResultMetric(report.FreedBytes, "reclaimed", true, detail));
+            summary.Controls.Add(reportOnly ? new ResultMetric(report.EstimatedBytes, "measured, not removed", false, detail) : new ResultMetric(report.FreedBytes, "reclaimed", true, detail));
             summary.Controls.Add(new Divider());
             var facts = new FactList();
             facts.Add("Deleted", Format.Count(report.DeletedCount, "item", "items"), true);
@@ -680,23 +832,20 @@ namespace DeadLoad.Tray.Ui
         private Card MachineCard()
         {
             Card card = Views.Card("This computer");
-            card.Controls.Add(Views.Secondary("Scheduled maintenance cleans machine-wide locations, such as the Windows temporary folder, as your administrator configures. Those categories are not selectable here."));
+            card.Controls.Add(Views.Secondary("The scheduled maintenance cleans every profile and machine-wide locations, such as the Windows temporary folder, by this computer's settings. Those categories are not selectable here."));
+            MachineMode mode = Mode();
+            ConfigurationSnapshot config = Window.Configuration;
             string error;
             LastRunReport run = Backend.LoadLastRun(out error);
+            DiskStatus disk = Backend.ReadDisk();
+            DateTime nowLocal = Format.NowUtc.ToLocalTime();
             var facts = new FactList();
-            if (run == null)
-            {
-                facts.Add("Last maintenance", error ?? "No cleanup has run yet.", false);
-            }
-            else
-            {
-                string when = run.EndTimeUtc.HasValue ? Format.TimeOfDay(run.EndTimeUtc.Value) : "-";
-                string result = run.Result ?? "-";
-                if (run.ReportOnly) { result += " (report only)"; }
-                facts.Add("Last maintenance", result + " \u00B7 " + when, false);
-                facts.Add("Recovered", run.FreedBytes.HasValue ? Format.Bytes(run.FreedBytes.Value) : "-", true);
-                if (run.SkippedCount.HasValue && run.SkippedCount.Value > 0) { facts.Add("Skipped", Format.Count(run.SkippedCount.Value, "item", "items"), true); }
-            }
+            facts.Add("Mode", mode.Name + " (" + mode.SourceText + ")", false);
+            facts.Add("Next maintenance", MachineText.NextMaintenance(mode, config, nowLocal), false);
+            facts.Add("Disk check", MachineText.DiskCheck(mode, config, nowLocal), false);
+            facts.Add("Free space", MachineText.Pressure(mode, config, disk, run), false);
+            facts.Add("Last run", run == null ? (error ?? "No scheduled run has finished yet.") : MachineText.LastRun(run), false);
+            if (run != null && run.SkippedCount.HasValue && run.SkippedCount.Value > 0) { facts.Add("Skipped", Format.Count(run.SkippedCount.Value, "item", "items"), true); }
             card.Controls.Add(facts);
             if (!string.IsNullOrEmpty(requestMessage))
             {
@@ -708,6 +857,7 @@ namespace DeadLoad.Tray.Ui
                 ThemedButton request = bar.Add(new ThemedButton("Request a cleanup", ButtonKind.Secondary, false));
                 request.Click += (s, e) => RequestMachineCleanup();
                 request.Enabled = !requestPending;
+                if (mode.IsReportOnly) { request.AccessibleDescription = "Starts a report-only run now: it measures and deletes nothing."; }
                 card.Controls.Add(bar);
             }
             return card;

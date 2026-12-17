@@ -28,8 +28,12 @@ namespace DeadLoad.Tray
         public long? FreeBytesBefore;
         public long? FreeBytesAfter;
         public long? FloorBytes;
+        public long? TargetBytes;
         public bool? TargetReached;
         public long? FreedBytes;
+        /// <summary>What the plan selected: in a report-only run, what a cleanup would have removed.</summary>
+        public long? CandidateBytes;
+        public long? CandidateCount;
         public long? DeletedCount;
         public long? SkippedCount;
         public long? FailedCount;
@@ -88,12 +92,15 @@ namespace DeadLoad.Tray
                 report.FreeBytesBefore = Lng(volume, "FreeBytesBefore");
                 report.FreeBytesAfter = Lng(volume, "FreeBytesAfter");
                 report.FloorBytes = Lng(volume, "FloorBytes");
+                report.TargetBytes = Lng(volume, "TargetBytes");
                 report.TargetReached = Bool(volume, "TargetReached");
             }
             var totals = Obj(root, "Totals");
             if (totals != null)
             {
                 report.FreedBytes = Lng(totals, "FreedBytes");
+                report.CandidateBytes = Lng(totals, "CandidateBytes");
+                report.CandidateCount = Lng(totals, "CandidateCount");
                 report.DeletedCount = Lng(totals, "DeletedCount");
                 report.SkippedCount = Lng(totals, "SkippedCount");
                 report.FailedCount = Lng(totals, "FailedCount");
@@ -121,6 +128,26 @@ namespace DeadLoad.Tray
             return report;
         }
 
+        /// <summary>
+        /// What the run freed, in words. A report-only run deleted nothing by design, so it says
+        /// what a cleanup would have removed instead of "freed 0 bytes".
+        /// </summary>
+        public string OutcomeText()
+        {
+            if (ReportOnly)
+            {
+                if (CandidateBytes.HasValue && CandidateBytes.Value > 0)
+                {
+                    string items = CandidateCount.HasValue ? " in " + CandidateCount.Value.ToString("N0", CultureInfo.CurrentCulture) + (CandidateCount.Value == 1 ? " item" : " items") : string.Empty;
+                    return "Report only: a cleanup would remove about " + FormatBytes(CandidateBytes.Value) + items + "; nothing was deleted.";
+                }
+                return "Report only: it found nothing a cleanup would remove; nothing was deleted.";
+            }
+            if (!FreedBytes.HasValue) { return "Result: " + (Result ?? "unknown") + "."; }
+            if (FreedBytes.Value == 0) { return "Nothing needed removing."; }
+            return "Recovered " + FormatBytes(FreedBytes.Value) + ".";
+        }
+
         /// <summary>The key fields as label/value pairs, in the order the report window shows them.</summary>
         public List<KeyValuePair<string, string>> Summary()
         {
@@ -135,7 +162,7 @@ namespace DeadLoad.Tray
             rows.Add(Row("Disk size", Bytes(SizeBytes)));
             rows.Add(Row("Floor", Bytes(FloorBytes)));
             rows.Add(Row("Target reached", TargetReached.HasValue ? (TargetReached.Value ? "Yes" : "No") : null));
-            rows.Add(Row("Freed", Bytes(FreedBytes)));
+            rows.Add(Row(ReportOnly ? "Would free (measured)" : "Freed", ReportOnly ? Bytes(CandidateBytes) : Bytes(FreedBytes)));
             rows.Add(Row("Items deleted", Count(DeletedCount)));
             rows.Add(Row("Items skipped", Count(SkippedCount)));
             rows.Add(Row("Items failed", Count(FailedCount)));
@@ -240,7 +267,7 @@ namespace DeadLoad.Tray
             if (!Enabled) { return "Turned off"; }
             if (FailedCount > 0) { return ActedCount > 0 ? "Partly failed" : "Failed"; }
             if (CandidateCount == 0) { return "Nothing to clean"; }
-            if (reportOnly) { return "Report only"; }
+            if (reportOnly) { return "Measured"; }
             if (ActedCount > 0 && SkippedCount > 0) { return "Partly cleaned"; }
             if (ActedCount > 0) { return "Cleaned"; }
             return SkippedCount > 0 ? "Skipped" : "Nothing done";

@@ -24,6 +24,20 @@ namespace DeadLoad.Tray.Ui
 
         string EngineVersion { get; }
 
+        /// <summary>The effective tray settings with their sources (source-aware text, AllowChangeSettings).</summary>
+        TraySettings ReadTraySettings();
+
+        /// <summary>The mode of the scheduled runs from the registry (the window prefers the configuration snapshot).</summary>
+        MachineMode ReadMachineMode();
+
+        /// <summary>This user dismissed the first-run card (HKCU, never machine-wide).</summary>
+        bool FirstRunDismissed { get; }
+
+        void DismissFirstRun();
+
+        /// <summary>Opens a help or feedback page in the browser, only on the user's click.</summary>
+        void OpenLink(string url);
+
         DiskStatus ReadDisk();
 
         Task<UserActionResult> AnalyzeAsync(CancellationToken token);
@@ -85,6 +99,28 @@ namespace DeadLoad.Tray.Ui
         public bool AllowRequestCleanup { get { return TraySettings.Load().AllowRequestCleanup; } }
 
         public string EngineVersion { get { return EngineInfo.ModuleVersion(); } }
+
+        public TraySettings ReadTraySettings()
+        {
+            return TraySettings.Load();
+        }
+
+        public MachineMode ReadMachineMode()
+        {
+            return MachineMode.Load();
+        }
+
+        public bool FirstRunDismissed { get { return UserPreferences.FirstRunDismissed; } }
+
+        public void DismissFirstRun()
+        {
+            UserPreferences.DismissFirstRun();
+        }
+
+        public void OpenLink(string url)
+        {
+            HelpLinks.Open(url);
+        }
 
         public event EventHandler MachineReportChanged
         {

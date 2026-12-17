@@ -76,11 +76,22 @@ namespace DeadLoad.Tray.Ui
                 card.Controls.Add(Views.Secondary(machineError ?? "No cleanup has run yet."));
                 return card;
             }
+            if (machine.ReportOnly)
+            {
+                card.Controls.Add(new Notice(Tone.Info, "This run was in report-only mode.", "It measured what a cleanup would remove and deleted nothing."));
+            }
             var facts = new FactList();
             facts.Add("Result", machine.Result + (string.IsNullOrEmpty(machine.Reason) ? string.Empty : " (" + machine.Reason + ")"), false);
             facts.Add("Finished", Format.Local(machine.EndTimeUtc), false);
             facts.Add("Mode", (machine.Mode ?? "-") + (machine.ReportOnly ? " (report only)" : string.Empty), false);
-            facts.Add("Recovered", machine.FreedBytes.HasValue ? Format.Bytes(machine.FreedBytes.Value) : "-", true);
+            if (machine.ReportOnly)
+            {
+                facts.Add("Would recover (measured)", machine.CandidateBytes.HasValue ? Format.Bytes(machine.CandidateBytes.Value) : "-", true);
+            }
+            else
+            {
+                facts.Add("Recovered", machine.FreedBytes.HasValue ? Format.Bytes(machine.FreedBytes.Value) : "-", true);
+            }
             facts.Add("Items deleted, skipped, failed",
                 Count(machine.DeletedCount) + ", " + Count(machine.SkippedCount) + ", " + Count(machine.FailedCount), true);
             if (machine.SizeBytes.HasValue && machine.FreeBytesAfter.HasValue)
@@ -97,15 +108,17 @@ namespace DeadLoad.Tray.Ui
                     TableColumn.FillColumn("Category"),
                     TableColumn.Text("Result", 140),
                     TableColumn.Number("Items found", 96),
-                    TableColumn.Number("Recovered", 96),
+                    TableColumn.Number(machine.ReportOnly ? "Would recover" : "Recovered", 112),
                     TableColumn.Number("Skipped", 80));
                 foreach (RunCategory c in machine.Categories)
                 {
                     string name = CategoryNames.Name(c.Id);
                     string outcome = c.Outcome(machine.ReportOnly);
+                    // Report-only deleted nothing by design: show what a cleanup would have freed.
+                    long bytes = machine.ReportOnly ? c.CandidateBytes : c.FreedBytes;
                     table.AddRow(
-                        new[] { name, outcome, Format.Number(c.CandidateCount), Format.Bytes(c.FreedBytes), Format.Number(c.SkippedCount) },
-                        new IComparable[] { name, outcome, c.CandidateCount, c.FreedBytes, c.SkippedCount },
+                        new[] { name, outcome, Format.Number(c.CandidateCount), Format.Bytes(bytes), Format.Number(c.SkippedCount) },
+                        new IComparable[] { name, outcome, c.CandidateCount, bytes, c.SkippedCount },
                         name + " (" + c.Id + ")", c.Id);
                 }
                 card.Controls.Add(table);
@@ -254,7 +267,7 @@ namespace DeadLoad.Tray.Ui
                         new[]
                         {
                             Format.Local(e.EndUtc), e.Who, e.Mode ?? "-", e.Result ?? "-",
-                            e.FreedBytes.HasValue ? Format.Bytes(e.FreedBytes.Value) : "-",
+                            e.RecoveredText,
                             e.DeletedCount.HasValue ? Format.Number(e.DeletedCount.Value) : "-",
                             e.SkippedCount.HasValue ? Format.Number(e.SkippedCount.Value) : "-",
                         },
@@ -267,6 +280,10 @@ namespace DeadLoad.Tray.Ui
                 }
                 card.Controls.Add(table);
             }
+            if (load != null && load.Entries.Exists(e => e.ReportOnly))
+            {
+                card.Controls.Add(Views.Caption("Measured: a report-only run, which deleted nothing; ~ marks what a cleanup would have freed."));
+            }
             if (load != null && load.Unreadable > 0)
             {
                 card.Controls.Add(Views.Caption(Format.Count(load.Unreadable, "report", "reports") + " could not be read and " + (load.Unreadable == 1 ? "is" : "are") + " not listed."));
@@ -278,8 +295,6 @@ namespace DeadLoad.Tray.Ui
 
     internal sealed class AboutPage : Page
     {
-        public const string RepositoryUrl = "https://github.com/DailenG/DeadLoad";
-
         public AboutPage(MainWindow window, IWindowBackend backend) : base(window, backend)
         {
         }
@@ -287,13 +302,12 @@ namespace DeadLoad.Tray.Ui
         public override StackPanel Build()
         {
             FocusTarget = null;
-            Palette p = ThemeManager.Palette;
             StackPanel root = Views.PageRoot();
             Views.Header(root, "About", null);
             Card card = Views.Card(null);
             card.Spacing = ThemeManager.S(8);
             card.Controls.Add(new BrandMark(ThemeManager.S(64)));
-            card.Controls.Add(new TextBlock("DeadLoad", ThemeManager.Semibold(FontRole.Display, ThemeTokens.FontSizeAppHeadlinePx), p.Heading, false));
+            card.Controls.Add(new TextBlock("DeadLoad", ThemeManager.Semibold(FontRole.Display, ThemeTokens.FontSizeAppHeadlinePx), ThemeManager.Palette.Heading, false));
             string engine = Backend.EngineVersion;
             card.Controls.Add(Views.Secondary("Version " + MainWindow.VersionText() + " \u00B7 engine " + (engine ?? "not found")));
             card.Controls.Add(Views.Body("A transparent Windows cleanup utility that helps identify and remove unnecessary files without putting engineering work at risk."));
@@ -301,15 +315,36 @@ namespace DeadLoad.Tray.Ui
             var facts = new FactList();
             facts.Add("License", "MIT License, provided as is, without warranty. Copyright (c) 2026 Dailen Gunter.", false);
             facts.Add("Trademarks", "Not affiliated with or endorsed by Autodesk, Inc. Autodesk, Revit, AutoCAD, Civil 3D, Navisworks and DWG TrueView are trademarks of Autodesk, Inc.", false);
-            facts.Add("Privacy", "No telemetry is collected.", false);
+            facts.Add("Privacy", "No telemetry is collected. The links below open in your browser only when you select them.", false);
             card.Controls.Add(facts);
+            card.Controls.Add(Views.Caption("Source code"));
+            card.Controls.Add(Link(HelpLinks.Repository, HelpLinks.Repository, "Source code on GitHub"));
+            root.Controls.Add(card);
+
+            // The same destinations as the tray menu's Help and feedback submenu.
+            Card help = Views.Card("Help and feedback");
+            help.Spacing = ThemeManager.S(8);
+            help.Controls.Add(Views.Secondary("Each link opens a page on GitHub or the DeadLoad website. Remove user, computer and project names before you post; never report a security issue in a public issue."));
+            foreach (string[] entry in HelpLinks.All)
+            {
+                help.Controls.Add(Link(entry[0], entry[1], entry[0] + ": " + entry[2]));
+            }
+            root.Controls.Add(help);
+            return root;
+        }
+
+        /// <summary>A themed link, keyboard reachable (Tab, then Enter), opened only on click.</summary>
+        private LinkLabel Link(string text, string url, string description)
+        {
+            Palette p = ThemeManager.Palette;
             var link = new LinkLabel
             {
-                Text = RepositoryUrl,
+                Text = text,
                 AutoSize = true,
                 Font = ThemeManager.Font(FontRole.Text, ThemeTokens.FontSizeAppBodyPx),
                 TabStop = true,
-                AccessibleName = "Source code on GitHub",
+                AccessibleName = text,
+                AccessibleDescription = description + " " + url,
                 Margin = Padding.Empty,
             };
             if (!p.IsHighContrast)
@@ -318,24 +353,8 @@ namespace DeadLoad.Tray.Ui
                 link.ActiveLinkColor = p.AccentPressed;
                 link.VisitedLinkColor = p.Link;
             }
-            link.LinkClicked += (s, e) => OpenRepository();
-            card.Controls.Add(Views.Caption("Source code"));
-            card.Controls.Add(link);
-            root.Controls.Add(card);
-            return root;
-        }
-
-        private void OpenRepository()
-        {
-            if (Backend.IsSample) { return; }
-            try
-            {
-                Process.Start(new ProcessStartInfo(RepositoryUrl) { UseShellExecute = true });
-            }
-            catch (Exception)
-            {
-                // No browser registered: the address is on screen to copy.
-            }
+            link.LinkClicked += (s, e) => Backend.OpenLink(url);
+            return link;
         }
     }
 }

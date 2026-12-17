@@ -24,6 +24,13 @@ namespace DeadLoad.Tray
         private const int BalloonMilliseconds = 10000;
         private bool balloonVisible;
         private DateTime? watchRequestedRunUntilUtc;
+        // The page a click on the current balloon opens; null opens nothing.
+        private PageId? balloonPage;
+        private MachineMode mode = new MachineMode();
+        private bool firstRunNoticeChecked;
+
+        /// <summary>Added to every notification while the scheduled runs are report-only (issue 5).</summary>
+        internal const string ReportOnlyLine = "Report-only mode: the scheduled cleanup deletes nothing.";
 
         private readonly NotifyIcon icon;
         private readonly ContextMenuStrip menu;
@@ -33,6 +40,7 @@ namespace DeadLoad.Tray
         private readonly ToolStripMenuItem journalsItem;
         private readonly ToolStripMenuItem reportItem;
         private readonly ToolStripMenuItem openItem;
+        private readonly ToolStripMenuItem helpItem;
         private readonly Timer timer;
         private readonly TrayState state;
         private TraySettings settings;
@@ -59,6 +67,7 @@ namespace DeadLoad.Tray
             collectLogsItem = new ToolStripMenuItem("Collect my logs for support", null, OnCollectLogs);
             journalsItem = new ToolStripMenuItem("Open my journals folder", null, OnOpenJournals);
             reportItem = new ToolStripMenuItem("View last report", null, (sender, args) => OpenWindow(PageId.Details));
+            helpItem = BuildHelpMenu();
             menu.Items.Add(openItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(cleanTempItem);
@@ -67,6 +76,7 @@ namespace DeadLoad.Tray
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(journalsItem);
             menu.Items.Add(reportItem);
+            menu.Items.Add(helpItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, OnExit));
             // The journals folder can appear after start (a first Revit launch); look again on open.
@@ -82,7 +92,11 @@ namespace DeadLoad.Tray
             icon.DoubleClick += (sender, args) => OpenWindow(PageId.Cleanup);
             icon.BalloonTipShown += (sender, args) => balloonVisible = true;
             icon.BalloonTipClosed += (sender, args) => balloonVisible = false;
-            icon.BalloonTipClicked += (sender, args) => balloonVisible = false;
+            icon.BalloonTipClicked += (sender, args) =>
+            {
+                balloonVisible = false;
+                if (balloonPage.HasValue) { OpenWindow(balloonPage.Value); }
+            };
 
             timer = new Timer { Interval = (int)PollInterval.TotalMilliseconds };
             timer.Tick += (sender, args) => Poll();
@@ -98,6 +112,24 @@ namespace DeadLoad.Tray
                 (stateObject, timedOut) => uiContext.Post(unused => OpenWindow(PageId.Cleanup), null),
                 null, Timeout.Infinite, false);
             if (openNow) { uiContext.Post(unused => OpenWindow(PageId.Cleanup), null); }
+        }
+
+        /// <summary>
+        /// Help and feedback (FR-16): the GitHub issue forms by their file names, the security
+        /// policy, the website and the release notes. Each opens in the browser on click only.
+        /// </summary>
+        internal static ToolStripMenuItem BuildHelpMenu()
+        {
+            var help = new ToolStripMenuItem("Help and feedback");
+            foreach (string[] entry in HelpLinks.All)
+            {
+                string url = entry[1];
+                var item = new ToolStripMenuItem(entry[0], null, (sender, args) => HelpLinks.Open(url)) { ToolTipText = entry[2] };
+                help.DropDownItems.Add(item);
+                // The security entry ends the GitHub forms; the website and release notes follow.
+                if (url == HelpLinks.SecurityIssue) { help.DropDownItems.Add(new ToolStripSeparator()); }
+            }
+            return help;
         }
 
         private static Icon LoadIcon()
@@ -157,13 +189,34 @@ namespace DeadLoad.Tray
         /// </summary>
         private void Notify(string title, string text, ToolTipIcon level)
         {
+            Notify(title, text, level, null);
+        }
+
+        private void Notify(string title, string text, ToolTipIcon level, PageId? page)
+        {
             if (balloonVisible)
             {
                 icon.Visible = false;
                 icon.Visible = true;
                 balloonVisible = false;
             }
-            icon.ShowBalloonTip(BalloonMilliseconds, title, text, level);
+            balloonPage = page;
+            icon.ShowBalloonTip(BalloonMilliseconds, title, NotificationText(text, mode), level);
+        }
+
+        /// <summary>
+        /// The balloon text with the report-only line when the scheduled runs are report-only and
+        /// the text does not say so already; cut to the 255 characters a balloon takes, keeping
+        /// the report-only line.
+        /// </summary>
+        internal static string NotificationText(string text, MachineMode current)
+        {
+            text = text ?? string.Empty;
+            bool says = text.IndexOf("report-only", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("report only", StringComparison.OrdinalIgnoreCase) >= 0;
+            string suffix = current.IsReportOnly && !says ? "\n" + ReportOnlyLine : string.Empty;
+            int room = 255 - suffix.Length;
+            if (text.Length > room) { text = "..." + text.Substring(text.Length - room + 3); }
+            return text + suffix;
         }
 
         private void StartWatchingRequestedRun()
@@ -183,30 +236,101 @@ namespace DeadLoad.Tray
             DiskStatus disk = DiskStatus.Read(TrayPaths.SystemDrive);
             string error;
             LastRunReport report = LastRunReport.TryLoad(TrayPaths.LastRunReport, out error);
-            icon.Text = BuildTooltip(disk, report);
+            mode = MachineMode.Load();
+            icon.Text = BuildTooltip(disk, report, mode, DateTime.Now);
 
-            bool changed = CheckLowDisk(disk);
+            bool changed = CheckFirstRunNotice();
+            changed |= CheckLowDisk(disk);
             changed |= CheckCompletion(report);
             if (changed) { state.Save(); }
         }
 
-        private static string BuildTooltip(DiskStatus disk, LastRunReport report)
+        /// <summary>
+        /// The tooltip: the mode on the first line (report-only or off is never hidden), free
+        /// space, the last run. NotifyIcon.Text throws above 63 characters on .NET Framework, so
+        /// the last line drops its time before anything is cut.
+        /// </summary>
+        internal static string BuildTooltip(DiskStatus disk, LastRunReport report, MachineMode current, DateTime nowLocal)
         {
             string text = "DeadLoad";
+            if (current.IsOff) { text = "DeadLoad (off)"; }
+            else if (current.IsReportOnly) { text = "DeadLoad (report only)"; }
             if (disk != null)
             {
                 text += "\n" + disk.Drive.TrimEnd('\\') + " " + LastRunReport.FormatBytes(disk.FreeBytes) + " free";
             }
+            string full;
+            string brief;
             if (report != null && report.EndTimeUtc.HasValue)
             {
-                text += "\nLast run " + report.EndTimeUtc.Value.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) + ": " + report.Result;
+                brief = "Last run: " + report.Result;
+                full = brief + ", " + Ago(report.EndTimeUtc.Value.ToLocalTime(), nowLocal);
             }
             else
             {
-                text += "\nNo cleanup has run yet";
+                full = "No cleanup has run yet";
+                brief = "No run yet";
             }
-            // NotifyIcon.Text throws above 63 characters on .NET Framework.
-            return text.Length > 63 ? text.Substring(0, 63) : text;
+            string result = text + "\n" + full;
+            if (result.Length > 63) { result = text + "\n" + brief; }
+            return result.Length > 63 ? result.Substring(0, 63) : result;
+        }
+
+        private static string Ago(DateTime local, DateTime nowLocal)
+        {
+            if (local.Date == nowLocal.Date) { return "today"; }
+            if (local.Date == nowLocal.Date.AddDays(-1)) { return "yesterday"; }
+            int days = (int)Math.Max(2, (nowLocal.Date - local.Date).TotalDays);
+            return days + " days ago";
+        }
+
+        /// <summary>
+        /// The post-install notice: once per user, until the first-run card is dismissed, a
+        /// notification says DeadLoad is set up and in which mode; a click opens the window,
+        /// where the card offers "Switch to Clean". Interactive setups open the window anyway.
+        /// </summary>
+        private bool CheckFirstRunNotice()
+        {
+            if (firstRunNoticeChecked) { return false; }
+            firstRunNoticeChecked = true;
+            if (state.FirstRunNoticeShown || UserPreferences.FirstRunDismissed) { return false; }
+            state.FirstRunNoticeShown = true;
+            Notify(FirstRunNoticeTitle, FirstRunNoticeText(mode), ToolTipIcon.Info, PageId.Cleanup);
+            return true;
+        }
+
+        // The notification texts, also written out by the render harness for review.
+        internal const string FirstRunNoticeTitle = "DeadLoad is set up";
+
+        internal static string FirstRunNoticeText(MachineMode current)
+        {
+            if (current.IsClean) { return "It cleans up leftovers on a schedule and never touches design files or your documents. Select to open DeadLoad."; }
+            if (current.IsOff) { return "It is turned off on this computer (" + current.SourceText + "). Select to open DeadLoad."; }
+            return "It is in report-only mode (" + current.SourceText + "): it measures and deletes nothing. Select to open DeadLoad and see what it does, or switch to Clean.";
+        }
+
+        internal static string LowDiskText(DiskStatus disk, bool allowCleanTemp)
+        {
+            string hint = allowCleanTemp ? " Use \"Clean my temp files\" from this icon to free some space." : string.Empty;
+            return "Drive " + disk.Drive.TrimEnd('\\') + " has " + LastRunReport.FormatBytes(disk.FreeBytes) + " free." + hint;
+        }
+
+        internal static string CompletionTitle(LastRunReport report)
+        {
+            return report.ReportOnly ? "Report-only run finished" : "Cleanup finished";
+        }
+
+        internal static string CompletionText(LastRunReport report)
+        {
+            // A report-only run deleted nothing by design: say what it measured, never "Freed nothing".
+            return "Result: " + report.Result + ". " + report.OutcomeText();
+        }
+
+        internal static string RequestStartedText(MachineMode current)
+        {
+            return current.IsReportOnly
+                ? "A report-only run has started in the background: it measures what a cleanup would remove and deletes nothing. You will be told when it finishes."
+                : "A cleanup has started in the background. You can keep working; you will be told when it finishes.";
         }
 
         private bool CheckLowDisk(DiskStatus disk)
@@ -220,10 +344,7 @@ namespace DeadLoad.Tray
                 return false;
             }
             state.LastLowDiskNotificationUtc = now;
-            string hint = settings.AllowCleanTemp ? " Use \"Clean my temp files\" from this icon to free some space." : string.Empty;
-            Notify("Low disk space",
-                "Drive " + disk.Drive.TrimEnd('\\') + " has " + LastRunReport.FormatBytes(disk.FreeBytes) + " free." + hint,
-                ToolTipIcon.Warning);
+            Notify("Low disk space", LowDiskText(disk, settings.AllowCleanTemp), ToolTipIcon.Warning, PageId.Cleanup);
             return true;
         }
 
@@ -239,8 +360,7 @@ namespace DeadLoad.Tray
             // A run the user requested is always reported; other runs only when policy asks.
             if (requested || (!firstSighting && settings.NotifyOnCompletion))
             {
-                string freed = report.FreedBytes.HasValue ? LastRunReport.FormatBytes(report.FreedBytes.Value) : "nothing";
-                Notify("Cleanup finished", "Result: " + report.Result + ". Freed " + freed + ".", ToolTipIcon.Info);
+                Notify(CompletionTitle(report), CompletionText(report), ToolTipIcon.Info, PageId.Details);
             }
             if (MachineReportChanged != null) { MachineReportChanged(this, EventArgs.Empty); }
             return true;
@@ -333,8 +453,7 @@ namespace DeadLoad.Tray
             {
                 level = ToolTipIcon.Error;
             }
-            // The balloon text is limited to 255 characters; the path matters most, so keep the end.
-            if (text.Length > 255) { text = "..." + text.Substring(text.Length - 252); }
+            // NotificationText keeps the end (the path matters most) within the 255 characters.
             Notify(title + ": " + result.Result, text, level);
         }
 
@@ -343,8 +462,7 @@ namespace DeadLoad.Tray
             string error = RequestCleanup();
             if (error == null)
             {
-                Notify("Cleanup requested",
-                    "A cleanup has started in the background. You can keep working; you will be told when it finishes.", ToolTipIcon.Info);
+                Notify("Cleanup requested", RequestStartedText(mode), ToolTipIcon.Info);
             }
             else
             {

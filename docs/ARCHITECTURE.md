@@ -424,17 +424,24 @@ off. Reads `%ProgramData%\DeadLoad\last-run.json` and tray policy; polls free sp
 
 | Action | Mechanism |
 |---|---|
-| Open DeadLoad (bold default item; double-click on the icon) | The DeadLoad window (`src/tray/Ui`): Cleanup, Details, History, Settings, About; one instance; notes and QA in `docs/design/UI-NOTES.md` |
+| Open DeadLoad (bold default item; double-click on the icon) | The DeadLoad window (`src/tray/Ui`): Cleanup, Details, History, Settings, About; one instance; notes and QA in `docs/design/UI-NOTES.md`. Cleanup starts with the first-run card until the user dismisses it (`HKCU\SOFTWARE\DeadLoad\Tray` `FirstRunDismissed`, D30's per-user key, never machine-wide): what DeadLoad does, the mode and its source, and "Switch to Clean" through the Settings save (locked with the reason when policy sets the mode or D40 turns changes off). Its "This computer" card shows the mode and source, the next maintenance and disk check (computed from the effective schedule), free space against the pressure floor and target, and the last machine run (FR-15); the window reads the configuration once with `-Action Configuration` (user context) and falls back to the registry mode and `last-run.json` |
 | Clean my temp files | `powershell.exe ... -File engine\Invoke-DeadLoadUserAction.ps1 -Action CleanTemp`; JSON result on stdout |
 | Request a cleanup | Starts `\DeadLoad\OnDemand` via `Schedule.Service` (menu and the window's "This computer" card share the watch for the finished run) |
 | Collect my logs for support | `-Action CollectLogs`; zip to Desktop or `SupportShare`; shows the path |
 | Analyze, Review, Clean (DeadLoad window) | `-Action Analyze`, then `-Action Clean -Categories <ids> -AnalysisId <id>`; contract in `docs/design/ENGINE-UI-CONTRACT.md`; gated by `AllowCleanTemp` (D23) |
-| Settings page (DeadLoad window) | Reads `-Action Configuration` (values, sources, the window's editable list and the categories; contract section 10); Save runs `-Action ApplySettings` elevated after one UAC prompt, changes on the command line, result in `%ProgramData%\DeadLoad\settings` (section 11); policy-set values locked; not gated by tray policy |
+| Settings page (DeadLoad window) | Reads `-Action Configuration` (values, sources, the window's editable list and the categories; contract section 10); Save runs `-Action ApplySettings` elevated after one UAC prompt, changes on the command line, result in `%ProgramData%\DeadLoad\settings` (section 11); policy-set values locked; read-only, without Save, when `Tray.AllowChangeSettings` is 0 (D40) |
+| Help and feedback (submenu; the About page lists the same links) | Opens in the browser on click only: the GitHub issue forms `bug-report.yml`, `feature-request.yml`, `question.yml`, the security policy (private reporting), the website, the release notes |
 | Open my journals folder | Newest `%LOCALAPPDATA%\Autodesk\Revit\Autodesk Revit <year>\Journals` |
 | View last report | The DeadLoad window's Details page: `last-run.json` per category, the user's `last-cleanup.json`, raw JSON on request |
 
 Notifications: low disk (below `NotifyBelowGB`/`Percent`, at most every 4 h), cleanup completed
-(when `last-run.json` changes and `NotifyOnCompletion`).
+(when `last-run.json` changes and `NotifyOnCompletion`), and once per user after install until the
+first-run card is dismissed ("DeadLoad is set up", with the mode). While the scheduled runs are
+report-only (machine policy, then local, then default, as the engine resolves `Enabled` and
+`ReportOnly`), the tooltip's first line says "DeadLoad (report only)" (or "(off)") and every
+notification ends with "Report-only mode: the scheduled cleanup deletes nothing." unless it says so
+already; a report-only run's completion names what a cleanup would have removed
+(`Totals.CandidateBytes`), never "freed nothing".
 
 ## 13. Packaging
 

@@ -37,9 +37,29 @@ namespace DeadLoad.Tray.Ui
         private TextBlock barLine;
         private ThemedButton saveButton;
         private ThemedButton discardButton;
+        private TraySettings tray;
 
         public SettingsPage(MainWindow window, IWindowBackend backend) : base(window, backend)
         {
+            tray = backend.ReadTraySettings();
+            // A configuration read elsewhere (window open, the first-run card's switch) replaces
+            // this page's copy unless the user is in the middle of a save.
+            window.ConfigurationChanged += (sender, args) =>
+            {
+                if (saving || Window.Configuration == null || Window.Configuration == snapshot) { return; }
+                snapshot = Window.Configuration;
+                error = null;
+                PruneEdits();
+                Render(true);
+            };
+        }
+
+        /// <summary>Tray.AllowChangeSettings (D40): off, the editor is read-only and Save is gone.</summary>
+        private bool ChangesAllowed { get { return tray.AllowChangeSettings; } }
+
+        private string ChangesOffText
+        {
+            get { return "Changing settings in this window is turned off " + MachineMode.ByWhom(tray.SourceOf("AllowChangeSettings")) + "."; }
         }
 
         /// <summary>The words of one field: label, help, unit, input width.</summary>
@@ -116,7 +136,17 @@ namespace DeadLoad.Tray.Ui
 
         public override void OnShown()
         {
+            tray = Backend.ReadTraySettings();
+            if (snapshot == null && Window.Configuration != null) { snapshot = Window.Configuration; }
             if (snapshot == null && error == null) { Load(); }
+        }
+
+        /// <summary>Forgets the configuration so the next visit reads it again (after a save elsewhere).</summary>
+        public void MarkStale()
+        {
+            if (saving) { return; }
+            snapshot = null;
+            error = null;
         }
 
         /// <summary>Shows a configuration without running the action (the render harness).</summary>
@@ -126,6 +156,13 @@ namespace DeadLoad.Tray.Ui
             error = null;
             loading = false;
             PruneEdits();
+            Window.PublishConfiguration(value);
+        }
+
+        /// <summary>Re-reads the tray settings (the render harness changes AllowChangeSettings).</summary>
+        public void ReloadTraySettings()
+        {
+            tray = Backend.ReadTraySettings();
         }
 
         /// <summary>Puts an edit in place as if the user typed it (the render harness shows edited and invalid states).</summary>
@@ -198,6 +235,7 @@ namespace DeadLoad.Tray.Ui
             {
                 try { snapshot = Backend.LoadConfiguration(result.Path); }
                 catch (Exception ex) { error = "The configuration file could not be read: " + ex.Message; }
+                if (error == null) { Window.PublishConfiguration(snapshot); }
             }
             else
             {
@@ -244,12 +282,13 @@ namespace DeadLoad.Tray.Ui
 
         private bool IsLocked(string name)
         {
-            return snapshot == null || snapshot.FindEditable(name) == null || SourceBadge.IsPolicy(SourceOf(name));
+            return !ChangesAllowed || snapshot == null || snapshot.FindEditable(name) == null || SourceBadge.IsPolicy(SourceOf(name));
         }
 
         private string LockNote(string name)
         {
             if (SourceBadge.IsPolicy(SourceOf(name))) { return "Set by Group Policy. Change it in the policy."; }
+            if (!ChangesAllowed) { return ChangesOffText; }
             return "Change with Group Policy or Set-DeadLoadSetting.";
         }
 
@@ -421,7 +460,16 @@ namespace DeadLoad.Tray.Ui
             FocusTarget = null;
             views.Clear();
             StackPanel root = Views.PageRoot();
-            Views.Header(root, "Settings", "How DeadLoad works on this computer. Saving asks for administrator approval once. Settings your organization manages with Group Policy are locked.");
+            tray = Backend.ReadTraySettings();
+            Views.Header(root, "Settings", ChangesAllowed
+                ? "How DeadLoad works on this computer. Saving asks for administrator approval once. Settings set by Group Policy are locked."
+                : "How DeadLoad works on this computer, read-only.");
+            if (!ChangesAllowed)
+            {
+                root.Controls.Add(new Notice(Tone.Info, ChangesOffText,
+                    "Every value below is shown as DeadLoad uses it and cannot be changed here. An administrator can change settings with Set-DeadLoadSetting in an elevated PowerShell" +
+                    (SourceBadge.IsPolicy(tray.SourceOf("AllowChangeSettings")) ? ", or in the Group Policy that turned this off." : ", or turn this window's editor back on with Set-DeadLoadSetting -Name Tray\\AllowChangeSettings -Value 1.")));
+            }
             if (saveResult != null) { root.Controls.Add(SaveNotice()); }
             if (saving)
             {
@@ -459,7 +507,7 @@ namespace DeadLoad.Tray.Ui
 
         public override Control BuildActionBar()
         {
-            if (snapshot == null || snapshot.Editable.Count == 0) { return null; }
+            if (snapshot == null || snapshot.Editable.Count == 0 || !ChangesAllowed) { return null; }
             barLine = new TextBlock(BarText(), ThemeManager.Font(FontRole.Text, ThemeTokens.FontSizeAppBodyPx), ThemeManager.Palette.TextSecondary, true);
             var buttons = new ButtonBar(true);
             saveButton = buttons.Add(new ThemedButton("Save Changes", ButtonKind.Primary, false));
@@ -480,16 +528,18 @@ namespace DeadLoad.Tray.Ui
             if (Original(EnabledName) == "0")
             {
                 return new Notice(Tone.Warning, "DeadLoad is turned off on this computer.",
-                    policy ? "Your organization turned it off with Group Policy; it can be changed only in the policy."
+                    policy ? "Group Policy turned it off on this computer; it can be changed only in the policy."
                            : "Scheduled runs end at once and change nothing. To turn it on, choose a mode under Mode below.");
             }
             if (Original(ReportOnlyName) == "1")
             {
                 return new Notice(Tone.Info, "Report-only mode is on.",
-                    "DeadLoad measures and reports what it would clean, and deletes nothing. " +
+                    "The scheduled maintenance measures and reports what it would clean, and deletes nothing; your own cleanup on the Cleanup page still removes the files you select. " +
                     (SourceBadge.IsPolicy(SourceOf(ReportOnlyName))
-                        ? "Your organization set this with Group Policy; it can be changed only in the policy."
-                        : "To let the scheduled maintenance clean up, choose \"Clean up on schedule\" under Mode below and save."));
+                        ? "Group Policy sets this on this computer; it can be changed only in the policy."
+                        : (ChangesAllowed
+                            ? "To let the scheduled maintenance clean up, choose \"Clean up on schedule\" under Mode below and save."
+                            : ChangesOffText)));
             }
             return null;
         }
@@ -598,7 +648,7 @@ namespace DeadLoad.Tray.Ui
             var label = new LabelBlock { Title = title, Description = help };
             if (!available)
             {
-                label.Note = "Not available: Group Policy sets the mode.";
+                label.Note = ChangesAllowed ? "Not available: Group Policy sets the mode." : "Not available: " + char.ToLowerInvariant(ChangesOffText[0]) + ChangesOffText.Substring(1);
                 label.NoteGlyph = Glyph.Lock;
             }
             var row = new ChoiceRow(label, id == selected, available);

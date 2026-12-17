@@ -47,6 +47,10 @@ DeadLoad window, by command or by Group Policy. Plan and progress: [ROADMAP.md](
 - **Analyze, review, clean.** In the DeadLoad window a user analyzes their own profile, reviews
   every path, size and reason, confirms, and sees what was recovered and what was skipped and
   why. No admin rights; nothing in the window elevates.
+- **See what it does.** The first time you open the window, a welcome card explains what DeadLoad
+  does, which mode it is in and why, with "Switch to Clean" one click away. "This computer" shows
+  the mode, the next maintenance, free space against the disk pressure floor and the last run.
+  Report-only mode is shown in the tray icon's tooltip, in every notification and in the window.
 - **Risk tiers.** Every category is Routine (selected by default), Review (offered, not selected:
   removing it can mean a rebuild or a download) or Restricted (never cleaned from the window;
   left to the scheduled runs as policy configures).
@@ -194,7 +198,8 @@ from the folder holding it, run
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Measure-AutodeskFootprint.ps1 -Diagnostic`.
 
 With DeadLoad installed, the tray's "Collect my logs for support" adds the same diagnostic to
-its zip. Bugs and ideas: [open an issue](https://github.com/DailenG/DeadLoad/issues/new/choose).
+its zip. Bugs and ideas: [open an issue](https://github.com/DailenG/DeadLoad/issues/new/choose), or
+use "Help and feedback" in the tray icon's menu (the same links are on the window's About page).
 
 ## Documentation
 

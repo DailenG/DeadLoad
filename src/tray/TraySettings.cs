@@ -20,6 +20,7 @@ namespace DeadLoad.Tray
         public bool AllowCleanTemp = true;
         public bool AllowRequestCleanup = true;
         public bool AllowCollectLogs = true;
+        public bool AllowChangeSettings = true;
         public bool LowDiskNotifications = true;
         public int NotifyBelowGB = 10;
         public int NotifyBelowPercent = 10;
@@ -28,13 +29,20 @@ namespace DeadLoad.Tray
         public int CollectDays = 7;
         public int CleanTempMinAgeDays = 1;
 
-        /// <summary>Name to source (Policy, UserPolicy, Local, Default) for the self-test and diagnostics.</summary>
+        /// <summary>Name to source (Policy, UserPolicy, Local, Default) for the self-test, diagnostics and source-aware text.</summary>
         public readonly Dictionary<string, string> Sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        private sealed class Layer
+        internal sealed class Layer
         {
             public string Source;
             public Dictionary<string, object> Values;
+        }
+
+        /// <summary>The source of one setting (Default when unknown).</summary>
+        public string SourceOf(string name)
+        {
+            string source;
+            return Sources.TryGetValue(name, out source) ? source : "Default";
         }
 
         public static TraySettings Load()
@@ -55,6 +63,7 @@ namespace DeadLoad.Tray
             s.AllowCleanTemp = ResolveBool(layers, s.Sources, "AllowCleanTemp", s.AllowCleanTemp);
             s.AllowRequestCleanup = ResolveBool(layers, s.Sources, "AllowRequestCleanup", s.AllowRequestCleanup);
             s.AllowCollectLogs = ResolveBool(layers, s.Sources, "AllowCollectLogs", s.AllowCollectLogs);
+            s.AllowChangeSettings = ResolveBool(layers, s.Sources, "AllowChangeSettings", s.AllowChangeSettings);
             s.LowDiskNotifications = ResolveBool(layers, s.Sources, "LowDiskNotifications", s.LowDiskNotifications);
             s.NotifyBelowGB = ResolveInt(layers, s.Sources, "NotifyBelowGB", s.NotifyBelowGB, 0, 100000);
             s.NotifyBelowPercent = ResolveInt(layers, s.Sources, "NotifyBelowPercent", s.NotifyBelowPercent, 0, 90);
@@ -76,7 +85,7 @@ namespace DeadLoad.Tray
             return Math.Max(byGb, byPercent);
         }
 
-        private static Dictionary<string, object> ReadKey(RegistryHive hive, string subKey)
+        internal static Dictionary<string, object> ReadKey(RegistryHive hive, string subKey)
         {
             var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             // The 64-bit view so HKLM\SOFTWARE\DeadLoad is the key the installer wrote even if
@@ -110,7 +119,7 @@ namespace DeadLoad.Tray
                 System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
-        private static bool ResolveBool(List<Layer> layers, Dictionary<string, string> sources, string name, bool fallback)
+        internal static bool ResolveBool(List<Layer> layers, Dictionary<string, string> sources, string name, bool fallback)
         {
             foreach (Layer layer in layers)
             {

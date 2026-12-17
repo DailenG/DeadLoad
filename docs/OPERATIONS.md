@@ -419,6 +419,11 @@ Group Policy sets are shown locked and are refused if sent. The outcome of each 
 on the page and kept in `%ProgramData%\DeadLoad\settings` for a day. Every other setting: the
 cmdlets below.
 
+The first time a user opens the window, a welcome card on the Cleanup page says what DeadLoad does
+and which mode it is in, and offers "Switch to Clean": the same Save (one approval, event 1004)
+with only the mode. The card is dismissed per user (`HKCU\SOFTWARE\DeadLoad\Tray`
+`FirstRunDismissed`); it shows the mode as locked when Group Policy sets it.
+
 **Turn the window's editor off.** `Tray\AllowChangeSettings` = 0 (Group Policy "Allow changing
 settings in the DeadLoad window", machine or user, or locally) makes the Settings page read-only:
 every value is still shown with its source, there is no Save, the welcome card does not offer
