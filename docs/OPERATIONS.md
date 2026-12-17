@@ -70,7 +70,10 @@ write the wrong registry view and Program Files). In order, every step idempoten
    runs (measured), the tray keeps running from `tray.old-<id>`, the install warns that the old
    copy was kept, and the next install removes it. Only if the rename itself fails is the folder
    updated file by file, the in-use file renamed `*.dlold-<id>` and removed by the next install.
-   Nothing else in the folder is touched.
+   Nothing else in the folder is touched. Before that, deletes an earlier uninstall queued for the
+   next restart under `%ProgramFiles%\DeadLoad` (`PendingFileRenameOperations`, for files that were
+   in use) are cancelled, so a reinstall before that restart is not deleted by it; every other
+   queued operation is kept.
 3. `%ProgramData%\DeadLoad` is created or re-secured: inheritance broken, SYSTEM and
    Administrators full control, Users read and execute, owner Administrators (by SID). Its
    content is never touched.

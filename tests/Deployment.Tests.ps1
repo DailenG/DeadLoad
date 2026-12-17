@@ -153,6 +153,7 @@ Describe 'Install-DLProduct: remembered options, rollback and restart codes' {
             $script:DLUninstallKey = Join-Path $TestKey 'Uninstall\DeadLoad'
             $script:DLRunKey = Join-Path $TestKey 'Run'
             $script:DLPolicyDefinitions = $Definitions
+            $script:DLSessionManagerKey = Join-Path $TestKey 'Session Manager'
         } $script:TestKey $script:Definitions
 
         $script:Install = Join-Path $script:Sandbox.Root 'Program Files\DeadLoad'
@@ -339,6 +340,16 @@ Describe 'Install-DLProduct: remembered options, rollback and restart codes' {
         (Invoke-DLTestInstall -Payload $script:V1).RestartExitCode | Should -Be $Code
     }
 
+    It 'cancels the deletes an uninstall queued for the next restart in the install folder before it copies files' {
+        $manager = Join-Path $script:TestKey 'Session Manager'
+        $null = New-Item -Path $manager -Force
+        $queued = @(('\??\{0}\tray\DeadLoadTray.exe' -f $script:Install), '', 'C:\Other\keep.dll', '')
+        $null = New-ItemProperty -LiteralPath $manager -Name 'PendingFileRenameOperations' -Value $queued -PropertyType MultiString
+        Invoke-DLTestInstall -Payload $script:V1 | Out-Null
+        Test-Path -LiteralPath $manager | Should -BeTrue
+        @((Get-Item -LiteralPath $manager).GetValue('PendingFileRenameOperations')) | Should -Be @('C:\Other\keep.dll', '')
+    }
+
     It 'reports no restart code for a plain install, and the code the test hook names' {
         (Invoke-DLTestInstall -Payload $script:V1).RestartExitCode | Should -Be 0
         $env:DEADLOAD_TEST_INSTALL_HOOK = '0.9.1:3010'
@@ -415,6 +426,58 @@ Describe 'Install-DLProduct: remembered options, rollback and restart codes' {
         It 'refuses a MinimumVersion that is not a version' {
             (Invoke-DLDetection -MinimumVersion 'latest').Exit | Should -Be 2
         }
+    }
+}
+
+Describe 'Clear-DLPendingDelete' {
+
+    BeforeEach {
+        $script:Key = 'HKCU:\Software\DeadLoadTest-{0}' -f [guid]::NewGuid().ToString('N')
+        $null = New-Item -Path $script:Key -Force
+        $script:Root = 'C:\Program Files\DeadLoad'
+        function script:Set-DLPending { param ([string[]]$Entries) $null = New-ItemProperty -LiteralPath $script:Key -Name 'PendingFileRenameOperations' -Value $Entries -PropertyType MultiString -Force }
+        function script:Get-DLPending { return @((Get-Item -LiteralPath $script:Key).GetValue('PendingFileRenameOperations')) }
+    }
+    AfterEach { Remove-Item -LiteralPath $script:Key -Recurse -Force }
+
+    It 'removes only delete pairs under the install folder, prefixed or plain, any case, and keeps every other pair in order' {
+        Set-DLPending -Entries @(
+            '\??\C:\Users\x\AppData\Local\Temp\DeadLoad-Setup-0123.dlold', ''
+            '\??\C:\Program Files\DeadLoad\setup\DeadLoad-Setup.exe', ''
+            '\??\C:\Program Files\Vendor\a.dll', '!\??\C:\Program Files\Vendor\b.dll'
+            'c:\program files\deadload\tray\DeadLoadTray.exe', ''
+            '\??\C:\Program Files\DeadLoad\tray\x.dll', '!\??\C:\Program Files\DeadLoad\tray\y.dll'
+            '\??\C:\Program Files\DeadLoadOther\z.dll', ''
+            '\??\C:\Program Files\DeadLoad', ''
+        )
+        Clear-DLPendingDelete -InstallPath $script:Root -Path $script:Key -Confirm:$false 6>$null | Should -Be 3
+        Get-DLPending | Should -Be @(
+            '\??\C:\Users\x\AppData\Local\Temp\DeadLoad-Setup-0123.dlold', ''
+            '\??\C:\Program Files\Vendor\a.dll', '!\??\C:\Program Files\Vendor\b.dll'
+            '\??\C:\Program Files\DeadLoad\tray\x.dll', '!\??\C:\Program Files\DeadLoad\tray\y.dll'
+            '\??\C:\Program Files\DeadLoadOther\z.dll', ''
+        )
+        (Get-Item -LiteralPath $script:Key).GetValueKind('PendingFileRenameOperations') | Should -Be 'MultiString'
+    }
+
+    It 'leaves the value untouched when nothing is under the install folder' {
+        Set-DLPending -Entries @('\??\C:\Temp\a.tmp', '')
+        $before = (Get-Item -LiteralPath $script:Key).GetValue('PendingFileRenameOperations')
+        Clear-DLPendingDelete -InstallPath $script:Root -Path $script:Key -Confirm:$false | Should -Be 0
+        Get-DLPending | Should -Be @($before)
+    }
+
+    It 'removes the value when every pair was a delete under the install folder, and tolerates its absence' {
+        Set-DLPending -Entries @('\??\C:\Program Files\DeadLoad\tools\DeadLoad-Diagnostic.exe', '')
+        Clear-DLPendingDelete -InstallPath $script:Root -Path $script:Key -Confirm:$false 6>$null | Should -Be 1
+        @((Get-Item -LiteralPath $script:Key).GetValueNames()) | Should -Not -Contain 'PendingFileRenameOperations'
+        Clear-DLPendingDelete -InstallPath $script:Root -Path $script:Key -Confirm:$false | Should -Be 0
+    }
+
+    It 'leaves a list with an odd number of entries alone' {
+        Set-DLPending -Entries @('\??\C:\Program Files\DeadLoad\a.dll', '', 'C:\b')
+        Clear-DLPendingDelete -InstallPath $script:Root -Path $script:Key -Confirm:$false -WarningAction SilentlyContinue | Should -Be 0
+        @(Get-DLPending).Count | Should -Be 3
     }
 }
 

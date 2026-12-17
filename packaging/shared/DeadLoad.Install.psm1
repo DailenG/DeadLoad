@@ -41,6 +41,8 @@ $script:DLRememberedOptions = @('NoTray', 'InstallAdmxLocally')
 $script:DLRunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $script:DLRunValueName = 'DeadLoadTray'
 $script:DLPolicyDefinitions = Join-Path $env:SystemRoot 'PolicyDefinitions'
+# Where Windows keeps the deletes queued for the next restart (MoveFileEx, delay until reboot).
+$script:DLSessionManagerKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
 # Test-only failure and restart injection (Get-DLInstallTestHook); never set on a real machine.
 $script:DLTestHookVariable = 'DEADLOAD_TEST_INSTALL_HOOK'
 $script:DLSetupExeName = 'DeadLoad-Setup.exe'
@@ -1913,6 +1915,68 @@ function Get-DLInstallTestHook
     return $Matches[2]
 }
 
+function Clear-DLPendingDelete
+{
+    <#
+        .SYNOPSIS
+            Cancels the deletes queued for the next restart under the install folder, so a
+            reinstall before that restart is not deleted by it.
+
+        .DESCRIPTION
+            An uninstall queues a file it cannot remove (in use) for deletion at the next restart
+            (PendingFileRenameOperations, MoveFileEx with MOVEFILE_DELAY_UNTIL_REBOOT), sometimes
+            where it is, under %ProgramFiles%\DeadLoad. Installing again before that restart would
+            let Windows delete the new copy at the restart. The value is a list of pairs: source,
+            then target; an empty target means delete. Only the delete pairs whose source is the
+            install folder or below it (with or without the \??\ prefix, any case) are removed;
+            every other pair is kept exactly, in order. The value is written back (REG_MULTI_SZ)
+            only when something was removed; a list with an odd number of entries is not one
+            Windows wrote and is left alone. Returns the number of deletes cancelled.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param
+    (
+        [Parameter(Mandatory)] [string]$InstallPath,
+        [string]$Path = $script:DLSessionManagerKey,
+        [string]$Name = 'PendingFileRenameOperations'
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+    $key = Get-Item -LiteralPath $Path
+    if (@($key.GetValueNames()) -notcontains $Name) { return 0 }
+    $entries = @($key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))
+    if ($entries.Count % 2 -ne 0)
+    {
+        Write-Warning ('{0}\{1} has an odd number of entries; left as it is.' -f $Path, $Name)
+        return 0
+    }
+    $root = [System.IO.Path]::GetFullPath($InstallPath).TrimEnd('\')
+    $kept = New-Object 'System.Collections.Generic.List[string]'
+    $removed = 0
+    for ($i = 0; $i -lt $entries.Count; $i += 2)
+    {
+        $source = [string]$entries[$i]
+        $target = [string]$entries[$i + 1]
+        $plain = $source
+        if ($plain.StartsWith('\??\')) { $plain = $plain.Substring(4) }
+        $under = [string]::Equals($plain.TrimEnd('\'), $root, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $plain.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)
+        if ($target -eq '' -and $under)
+        {
+            $removed++
+            continue
+        }
+        $kept.Add($source)
+        $kept.Add($target)
+    }
+    if ($removed -eq 0) { return 0 }
+    if (-not $PSCmdlet.ShouldProcess(('{0}\{1}' -f $Path, $Name), ('Cancel {0} delete(s) at restart under {1}' -f $removed, $root))) { return 0 }
+    if ($kept.Count -eq 0) { Remove-ItemProperty -LiteralPath $Path -Name $Name }
+    else { $null = New-ItemProperty -LiteralPath $Path -Name $Name -Value $kept.ToArray() -PropertyType MultiString -Force }
+    Write-Host ('Deletes queued for the next restart under {0} cancelled: {1}' -f $root, $removed)
+    return $removed
+}
+
 function Merge-DLRestartCode
 {
     # 1641 (a restart was started) outranks 3010 (a restart is required), which outranks 0.
@@ -2166,6 +2230,10 @@ function Install-DLProduct
         if ($from -eq 'Remembered') { Write-Host ('{0}: {1}, remembered from the last install.' -f $name, $resolved.$name) }
         elseif ($from -eq 'Inferred') { Write-Host ('{0}: {1}, as the previous install was set up.' -f $name, $resolved.$name) }
     }
+
+    # An earlier uninstall may have queued files in the install folder for deletion at the next
+    # restart; that restart must not delete what this install puts there.
+    [void](Clear-DLPendingDelete -InstallPath $InstallPath -Confirm:$false)
 
     # From here on a failed step rolls everything back to this snapshot (D46).
     $state = New-DLInstallState -InstallPath $InstallPath -DataPath $DataPath -PreviousVersion $previousVersion
@@ -3133,4 +3201,5 @@ Export-ModuleMember -Function Get-DLManifestData, Get-DLPackageOptions, Remove-D
     Remove-DLSetupCopy, Install-DLProduct, Uninstall-DLProduct,
     Add-DLAdmxRecord, Remove-DLAdmx, Send-DLTrayExitRequest, Stop-DLTray, Remove-DLInstallTree, Remove-DLUserDataFolder,
     Remove-DLUserRegistry, Remove-DLUserData,
-    Read-DLSetupOptions, Write-DLSetupOptions, Remove-DLSetupOptions, Resolve-DLInstallOptions, Restore-DLPayload, Complete-DLPayload
+    Read-DLSetupOptions, Write-DLSetupOptions, Remove-DLSetupOptions, Resolve-DLInstallOptions, Restore-DLPayload, Complete-DLPayload,
+    Clear-DLPendingDelete
