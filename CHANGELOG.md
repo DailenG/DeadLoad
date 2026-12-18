@@ -24,6 +24,15 @@ All notable changes to DeadLoad are recorded here. The format follows
 - The Group Policy setting "Allow changing settings in the DeadLoad window"
   (`Tray\AllowChangeSettings`) makes the Settings page read-only; the PowerShell cmdlets keep
   working for administrators.
+- The setup EXE and the Chocolatey package remember `-NoTray` and `-InstallAdmxLocally` for later
+  upgrades and repairs; `-ResetOptions` (`/ResetOptions`) forgets them, and uninstall removes them.
+- A failed install or upgrade rolls back: the previous version keeps working, or nothing is left
+  after a failed first install, and the setup exits 60001.
+- Deployment guide `docs/admin/DEPLOYMENT.md` for Intune, RMM tools, Chocolatey and winget, with
+  the detection script `Test-DeadLoadInstalled.ps1`.
+- Uninstalling with `/PurgeData` (`-PurgeData`) also removes every user's `%LOCALAPPDATA%\DeadLoad`
+  (their cleanup review lists file paths) and the tray's per-user values of signed-in users; a
+  profile with a junction or link in the way is left untouched and reported.
 
 ### Changed
 
@@ -32,10 +41,20 @@ All notable changes to DeadLoad are recorded here. The format follows
   turn that off.
 - Report-only mode now shows in the tray icon's tooltip and in every notification, and
   report-only runs say what a cleanup would have removed instead of "Freed nothing".
+- A restart request (3010 or 1641) from an install step is returned as the setup's and
+  Chocolatey's exit code; nothing restarts the computer.
+- The interactive setup asks the report-only question on a first install only; an upgrade never
+  changes a report-only setting made later in the DeadLoad window.
+- Uninstall closes the DeadLoad tray in every user's session, and the tray also closes by itself
+  when DeadLoad is removed; the interactive uninstall no longer asks to close it.
 
 ### Fixed
 
 - Messages no longer say "your administrator" on PCs without Group Policy.
+- Uninstall removes the policy templates `/InstallAdmxLocally` copied into
+  `%SystemRoot%\PolicyDefinitions`, only when they are DeadLoad's own copies.
+- A file in use no longer leaves a half-removed `%ProgramFiles%\DeadLoad`: it is deleted at the
+  next restart and the uninstall says so. Reinstalling before that restart keeps the new files.
 
 ## [0.2.0] - 2026-12-08
 
