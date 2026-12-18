@@ -35,7 +35,7 @@ told; `-DeployMode Silent` makes that explicit and is what the examples use.
 | Repair | `DeadLoad-<version>-Setup.exe -DeploymentType Repair -DeployMode Silent` |
 | Uninstall | `DeadLoad-<version>-Setup.exe -DeploymentType Uninstall -DeployMode Silent` |
 | Uninstall with the installed copy | `"%ProgramFiles%\DeadLoad\setup\DeadLoad-Setup.exe" -DeploymentType Uninstall -DeployMode Silent` (the `QuietUninstallString` of the Apps and features entry) |
-| Uninstall and remove reports, logs and local settings | add `-PurgeData` to either uninstall command |
+| Uninstall and remove reports, logs, local settings and every user's DeadLoad folder | add `-PurgeData` to either uninstall command |
 
 From PowerShell, start it with `&` or `Start-Process -Wait` and read `$LASTEXITCODE` or the
 process exit code. Log: `%SystemRoot%\Logs\Software\DeadLoad_<version>_PSAppDeployToolkit_<Install|Repair|Uninstall>.log`.
@@ -48,7 +48,7 @@ process exit code. Log: `%SystemRoot%\Logs\Software\DeadLoad_<version>_PSAppDepl
 | Install in report-only mode | `choco install deadload --source <folder or feed> -y --params "'/ReportOnly'"` |
 | Upgrade | `choco upgrade deadload --source <folder or feed> -y` (remembered options apply) |
 | Repair | `choco upgrade deadload --source <folder or feed> -y --force` |
-| Uninstall | `choco uninstall deadload -y` (add `--params "'/PurgeData'"` to remove reports, logs and local settings) |
+| Uninstall | `choco uninstall deadload -y` (add `--params "'/PurgeData'"` to remove reports, logs, local settings and every user's DeadLoad folder) |
 
 ### winget
 
@@ -73,7 +73,7 @@ rights. For SYSTEM contexts (Intune, RMM) use the setup EXE directly.
 | `-NoTray` | `/NoTray` (`/NoTray:false` turns it off) | yes | Do not start the tray now or at sign-in; removes the tray's Run value. |
 | `-InstallAdmxLocally` | `/InstallAdmxLocally` (`/InstallAdmxLocally:false`) | yes | Copy the policy templates into `%SystemRoot%\PolicyDefinitions` (each upgrade refreshes them). |
 | `-ResetOptions` | `/ResetOptions` | - | Forget the remembered options: only this run's switches apply, and are remembered. |
-| `-PurgeData` | `/PurgeData` | - | Uninstall only: also remove `%ProgramData%\DeadLoad` and every local setting in `HKLM\SOFTWARE\DeadLoad`. |
+| `-PurgeData` | `/PurgeData` | - | Uninstall only: also remove `%ProgramData%\DeadLoad`, every local setting in `HKLM\SOFTWARE\DeadLoad`, every user's `%LOCALAPPDATA%\DeadLoad` and the tray's per-user values of signed-in users ([OPERATIONS section 5](../OPERATIONS.md#5-uninstall)). |
 | `-SuppressRebootPassThru` | - | - | PSAppDeployToolkit: return 0 instead of 3010 or 1641. |
 | `-TerminalServerMode` | - | - | PSAppDeployToolkit: install mode for Remote Desktop Session Hosts. |
 | `-DisableLogging` | - | - | PSAppDeployToolkit: no log file. |
