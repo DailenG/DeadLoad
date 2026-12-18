@@ -2003,7 +2003,7 @@ function New-DLInstallState
         InstallFolderExisted = [System.IO.Directory]::Exists($InstallPath)
         DataFolderExisted = [System.IO.Directory]::Exists($DataPath)
         EventSourceExisted = [bool](Test-DLEventSource)
-        LocalValues = Get-DLRegistrySnapshot -Path $script:DLLocalKey -Name 'Version', 'InstallPath', 'ReportOnly'
+        LocalValues = Get-DLRegistrySnapshot -Path $script:DLLocalKey -Name 'Version', 'InstallPath', 'ReportOnly', 'PolicyTemplates'
         SetupOptions = Get-DLRegistrySnapshot -Path $script:DLSetupOptionsKey
         RunValue = Get-DLRegistrySnapshot -Path $script:DLRunKey -Name $script:DLRunValueName
         UninstallEntry = Get-DLRegistrySnapshot -Path $script:DLUninstallKey
@@ -2312,7 +2312,7 @@ function Install-DLProduct
             $templates = @(Install-DLAdmx -Source $policy -Destination $script:DLPolicyDefinitions -Confirm:$false)
             foreach ($file in $templates) { Write-Host ('Policy template: {0}' -f $file) }
             # The uninstall removes only the copies whose hash was recorded or matches the package (D44).
-            Add-DLAdmxRecord -File $templates -Confirm:$false
+            Add-DLAdmxRecord -File $templates -Destination $script:DLPolicyDefinitions -Path $script:DLLocalKey -Confirm:$false
         }
 
         # 8. Scheduled tasks, created or replaced by the installed engine itself.
